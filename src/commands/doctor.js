@@ -3,18 +3,18 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertSafeRoot, findProjectRoot, isTrusted, loadConfig } from '../config.js';
 import { docker, imageStatus } from '../docker.js';
-import { readToken } from '../host.js';
-import { IMAGE, hostDir, projectStateDir, stateRoot, tokenPath } from '../paths.js';
+import { defaultAgent, readAgyToken, readToken } from '../host.js';
+import { IMAGE, agyProjectStateDir, agyTokenPath, hostDir, projectStateDir, stateRoot, tokenPath } from '../paths.js';
 import { containerExists } from '../launch.js';
 import { hasSecret, supported } from '../keychain.js';
 import { listOrphans } from '../protect.js';
 import { SHIM_TOOLS, shimsDir } from '../shim.js';
 import { kind } from '../safefs.js';
-import { bold, err, info, ok, warn } from '../ui.js';
+import { bold, detail, err, info, ok, warn } from '../ui.js';
 
 export const DOCTOR_HELP = `Usage: airlock doctor
 
-Checks Docker, the image, the login token and the current project's config.`;
+Checks Docker, the image, the agent logins and the current project's config.`;
 
 const isExecutable = (p) => {
   try {
@@ -62,11 +62,28 @@ export async function doctor(argv) {
   }
 
   info('Login');
-  if (readToken()) ok(`token stored in ${tokenPath()}`);
-  else fail(`no login token — run ${bold('claude setup-token')} on the host, then ${bold('airlock auth')}`);
+  const hasClaude = !!readToken();
+  const hasAgy = !!readAgyToken();
+  if (hasClaude) ok(`claude: token stored in ${tokenPath()}`);
+  if (hasAgy) ok(`agy: token stored in ${agyTokenPath()}`);
+  if (!hasClaude && !hasAgy) {
+    fail(`no agent login token — run ${bold('claude setup-token')} + ${bold('airlock auth claude')} (Claude) and/or ${bold('airlock auth agy')} (Antigravity)`);
+  } else {
+    if (!hasClaude) detail(`claude: not configured — run ${bold('claude setup-token')} on the host, then ${bold('airlock auth claude')}`);
+    if (!hasAgy) detail(`agy: not configured — run ${bold('airlock auth agy')}`);
+  }
+  try {
+    const def = defaultAgent();
+    ok(`default agent for \`airlock run\`: ${def}`);
+    if ((def === 'claude' && !hasClaude && hasAgy) || (def === 'agy' && !hasAgy && hasClaude)) {
+      warn(`default agent "${def}" has no login token; pass --agent ${def === 'claude' ? 'agy' : 'claude'}, set "defaultAgent" in settings.json, or run ${bold(`airlock auth ${def}`)}`);
+    }
+  } catch (e) {
+    fail(e.message);
+  }
   if (kind(hostDir()) === 'dir') ok(`${hostDir()} (host-only, never mounted)`);
   const legacy = path.join(stateRoot(), '.credentials.json');
-  if (kind(legacy) !== 'missing') warn(`${legacy} is an old copied login (with a refresh token) that is no longer used — delete it, or run ${bold('airlock auth')}`);
+  if (kind(legacy) !== 'missing') warn(`${legacy} is an old copied login (with a refresh token) that is no longer used — delete it, or run ${bold('airlock auth claude')}`);
   for (const old of ['projects', 'settings.json', '.claude.json']) {
     if (kind(path.join(stateRoot(), old)) !== 'missing') {
       warn(`${path.join(stateRoot(), old)} is state from the old shared layout (pods now use ${path.join(stateRoot(), 'pods')}/<project>); delete it when you no longer need the history`);
@@ -98,6 +115,7 @@ export async function doctor(argv) {
     assertSafeRoot(found.root);
     ok(`root: ${found.root}`);
     ok(`pod state: ${projectStateDir(found.root)}`);
+    if (hasAgy || kind(agyProjectStateDir(found.root)) === 'dir') ok(`agy state: ${agyProjectStateDir(found.root)}`);
     const config = loadConfig(found);
     if (!found.configPath) ok('no airlock.config.json (defaults: default network, no ports, no extra env)');
     else {

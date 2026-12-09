@@ -18,21 +18,22 @@ A small CLI that starts Docker containers ("pods") that mount only the project y
 
 It does two jobs:
 
-- **Agents in a box.** Claude Code runs in a pod with `--dangerously-skip-permissions`, so it works without asking you about every step. An orchestrator hands it a task with `airlock run` and reads the result back.
-- **Your dev loop in a box (opt-in).** In a project that turns it on, `pnpm`, `npm`, `node` & co. typed in your terminal, or run by the Claude session on your Mac, go to a pod by themselves. API keys come from the macOS keychain instead of a plaintext `.env`.
+- **Agents in a box.** Claude Code and Google Antigravity CLI (`agy`, Gemini 4 models) run in a pod with `--dangerously-skip-permissions`, so they work without asking you about every step. An orchestrator hands a task to either agent with `airlock run` and reads the result back.
+- **Your dev loop in a box (opt-in).** In a project that turns it on, `pnpm`, `npm`, `node` & co. typed in your terminal, or run by the host agent session on your Mac, go to a pod by themselves. API keys come from the macOS keychain instead of a plaintext `.env`.
 
 The pod is treated as hostile: nothing it writes is trusted by your Mac afterwards.
 
-Unofficial: not affiliated with or endorsed by Anthropic.
+Unofficial: not affiliated with or endorsed by Anthropic or Google.
 
 ## Install
 
-Requirements: Docker (Desktop, OrbStack, Colima or Engine), Node.js 20+, and a Claude subscription.
+Requirements: Docker (Desktop, OrbStack, Colima or Engine), Node.js 20+, and a Claude and/or Google Antigravity subscription.
 
 ```sh
 git clone https://github.com/Tokta/airlock.git && npm install -g ./airlock   # the `airlock` command
-airlock build                          # build the Docker image
-claude setup-token && airlock auth     # create a login token, paste it
+airlock build                          # build the Docker image (Claude Code + Antigravity CLI)
+claude setup-token && airlock auth claude   # Claude login (paste token)
+airlock auth agy                            # Antigravity login (Google AI Pro / browser code)
 airlock doctor                         # check everything
 ```
 
@@ -44,11 +45,13 @@ Coming from claude-pod (the old name)? Run `airlock migrate` once; see [the refe
 
 ```sh
 cd your-project                        # a git repo
-airlock claude                         # interactive Claude in the pod
-airlock run --model opus --prompt-file /tmp/task.md --out /tmp/task   # headless agent run
+airlock claude                         # interactive Claude Code in the pod
+airlock agy                            # interactive Antigravity CLI in the pod
+airlock run --model opus --prompt-file /tmp/task.md --out /tmp/task
+airlock run --agent agy --model gemini-4-neon-high --prompt-file /tmp/task.md --out /tmp/task
 ```
 
-`airlock run` is what an orchestrator calls: the prompt goes in on stdin, and the result lands in `/tmp/task.out`, `.err` and `.exit`. `airlock guide` prints a briefing you can hand to an agent. To wire it into an orchestrator (permissions, Docker network, ports, env), see **[INTEGRATION.md](INTEGRATION.md)**.
+`airlock run` is what an orchestrator calls: prompts stay off the host command line (stdin for Claude, a read-only mount for `agy`), and the result lands in `/tmp/task.out`, `.err` and `.exit`. `airlock guide` prints a briefing you can hand to an agent. To wire it into an orchestrator (permissions, Docker network, ports, env), see **[INTEGRATION.md](INTEGRATION.md)**.
 
 ### Your dev loop
 

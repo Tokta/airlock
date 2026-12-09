@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  IMAGE, LABEL, LABEL_DOCKERFILE, LABEL_MODE, LABEL_PROJECT, PKG_DIR, POD_CONFIG_DIR, imageIdPath, sha256,
+  IMAGE, LABEL, LABEL_DOCKERFILE, LABEL_MODE, LABEL_PROJECT, PKG_DIR,
+  POD_AGY_CLI_DIR, POD_AGY_TOKEN_PATH, POD_CONFIG_DIR, POD_GEMINI_DIR, POD_PROMPT_DIR, imageIdPath, sha256,
 } from './paths.js';
 import { readRegularFile } from './safefs.js';
 import { CliError, bold, warn } from './ui.js';
@@ -88,11 +89,17 @@ export function assertNetwork(network) {
 //                                   SIGTERM) and reaps zombie processes.
 export function buildRunArgs({
   name, mode, root, workdir, stateDir, uid, gid, interactive, tty, envFile = null,
+  agyStateDir = null, agyCliDir = null, agyTokenFile = null, promptDir = null,
   ports = [], network = null, pinned = [], readOnly = [], resources = {}, command = [],
 }) {
   // `-v src:dst[:ro]` splits on colons, so a path containing one (a folder a pod created, say)
   // could change what gets mounted where.
-  for (const p of [root, workdir, stateDir, ...pinned, ...readOnly]) {
+  const paths = [root, workdir, stateDir, ...pinned, ...readOnly];
+  if (agyStateDir) paths.push(agyStateDir);
+  if (agyCliDir) paths.push(agyCliDir);
+  if (agyTokenFile) paths.push(agyTokenFile);
+  if (promptDir) paths.push(promptDir);
+  for (const p of paths) {
     if (/[:\n\r\0]/.test(p)) throw new CliError(`Path ${JSON.stringify(p)} contains a colon or control character; airlock can't mount it safely.`);
   }
   const args = ['run', '--rm', '--init', '--stop-timeout=10', '--name', name];
@@ -122,6 +129,11 @@ export function buildRunArgs({
   args.push('-v', `${root}:${root}`);
   for (const p of pinned) args.push('-v', `${p}:${p}`);
   for (const p of readOnly) args.push('-v', `${p}:${p}:ro`);
-  args.push('-w', workdir, '-v', `${stateDir}:${POD_CONFIG_DIR}`, IMAGE, ...command);
+  args.push('-w', workdir, '-v', `${stateDir}:${POD_CONFIG_DIR}`);
+  if (agyStateDir) args.push('-v', `${agyStateDir}:${POD_GEMINI_DIR}`);
+  if (agyCliDir) args.push('-v', `${agyCliDir}:${POD_AGY_CLI_DIR}`);
+  if (agyTokenFile) args.push('-v', `${agyTokenFile}:${POD_AGY_TOKEN_PATH}:ro`);
+  if (promptDir) args.push('-v', `${promptDir}:${POD_PROMPT_DIR}:ro`);
+  args.push(IMAGE, ...command);
   return args;
 }

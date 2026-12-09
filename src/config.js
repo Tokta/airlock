@@ -64,8 +64,8 @@ export function assertSafeRoot(root, { requireProject = true } = {}) {
 
 const KNOWN_KEYS = new Set(['network', 'ports', 'envFile', 'env', 'resources', 'readOnly', 'secrets', 'shims']);
 
-// Env names the launcher sets itself, or that would change how Claude authenticates/stores state.
-const RESERVED_ENV = /^(HOME|AIRLOCK(_.*)?|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_.*)$/;
+// Env names the launcher sets itself, or that would change how Claude or Antigravity authenticates/stores state.
+const RESERVED_ENV = /^(HOME|AIRLOCK(_.*)?|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_.*|AGY_.*|ANTIGRAVITY_.*|GEMINI_.*|GOOGLE_API_KEY|GOOGLE_GENAI_.*|GOOGLE_GEMINI_BASE_URL|GOOGLE_APPLICATION_CREDENTIALS)$/;
 
 // Docker network names; excludes `host`, `container:<id>` and anything else with special meaning.
 // The driver is checked against Docker at launch (assertNetwork).

@@ -40,6 +40,28 @@ test('protected paths are mounted read-only after the project mount', () => {
 test('paths with colons are refused', () => {
   assert.throws(() => buildRunArgs({ ...base, root: '/work/a:/etc', workdir: '/work/a:/etc' }), /colon/);
   assert.throws(() => buildRunArgs({ ...base, readOnly: ['/work/app/x:y'] }), /colon/);
+  assert.throws(() => buildRunArgs({ ...base, agyStateDir: '/tmp/a:b' }), /colon/);
+  assert.throws(() => buildRunArgs({ ...base, agyCliDir: '/tmp/a:b' }), /colon/);
+  assert.throws(() => buildRunArgs({ ...base, agyTokenFile: '/tmp/a:b' }), /colon/);
+  assert.throws(() => buildRunArgs({ ...base, promptDir: '/tmp/a:b' }), /colon/);
+});
+
+test('agy sibling state dirs, read-only token copy, and prompt dir are mounted in order before image', () => {
+  const args = buildRunArgs({
+    ...base,
+    mode: 'agy',
+    agyStateDir: '/home/me/.airlock/agy-pods/app-123/gemini',
+    agyCliDir: '/home/me/.airlock/agy-pods/app-123/antigravity-cli',
+    agyTokenFile: '/home/me/.config/airlock/run/x/agy-oauth-token',
+    promptDir: '/home/me/.config/airlock/run/x/prompt',
+    command: ['agy', '--version'],
+  });
+  const gem = args.indexOf('/home/me/.airlock/agy-pods/app-123/gemini:/home/airlock/.gemini');
+  const cli = args.indexOf('/home/me/.airlock/agy-pods/app-123/antigravity-cli:/home/airlock/.gemini/antigravity-cli');
+  const tok = args.indexOf('/home/me/.config/airlock/run/x/agy-oauth-token:/home/airlock/.gemini/antigravity-cli/antigravity-oauth-token:ro');
+  const prm = args.indexOf('/home/me/.config/airlock/run/x/prompt:/run/airlock/prompt:ro');
+  assert.ok(gem > 0 && cli > gem && tok > cli && prm > tok, 'sibling cli dir overlays .gemini, token overlays cli dir, all precede image');
+  assert.deepEqual(args.slice(-3), ['airlock', 'agy', '--version']);
 });
 
 test('ports bind to loopback only and are exposed as env', () => {

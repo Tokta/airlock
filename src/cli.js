@@ -16,7 +16,7 @@ import { launch } from './launch.js';
 import { PKG_DIR } from './paths.js';
 import { CliError, err } from './ui.js';
 
-const HELP = `airlock — run Claude Code in a Docker sandbox scoped to one project folder.
+const HELP = `airlock — run AI coding agents (Claude Code, Antigravity CLI) in a Docker sandbox scoped to one project folder.
 
 Usage: airlock [command] [args]
 
@@ -24,15 +24,16 @@ AI agents: start with \`airlock guide\` — how to delegate a task, read results
 
 Pod commands (mount the current project and start a container):
   (none) | shell          bash shell in the pod (--no-ports: publish none)
-  claude [args...]        Claude in the pod; args are passed through unchanged
+  claude [args...]        Claude Code in the pod; args are passed through unchanged
+  agy [args...]           Antigravity CLI (Gemini 4) in the pod; args passed through unchanged
   exec <cmd> [args...]    any command in the pod, e.g. exec pnpm test
   exec --no-ports <cmd>   the same, publishing no ports (tests beside a running dev server)
-  run --prompt-file F …   headless Claude task with --dangerously-skip-permissions
+  run --prompt-file F …   headless agent task (--agent claude|agy) with auto-approved permissions
                           (see: airlock run --help)
 
 Setup & management:
-  build                   build the image (once, and to update Claude Code)
-  auth                    store the login token from \`claude setup-token\`
+  build                   build the image (once, and to update Claude Code / Antigravity CLI)
+  auth claude | agy       store an agent login (Claude setup-token or Antigravity Google sign-in)
   init                    create airlock.config.json for this project
   trust                   review and approve this project's (changed) config
   secret set|list|rm      this project's keychain secrets for shell/exec pods (macOS)
@@ -40,7 +41,7 @@ Setup & management:
   ps [--all]              list running pods
   stop [NAME...] [--all]  stop pods
   guide                   briefing for AI agents + status of this project (read-only)
-  doctor                  check Docker, image, login and project config
+  doctor                  check Docker, image, logins and project config
   uninstall [--yes]       remove the image and pod state
   migrate                 move a setup made under the old name, claude-pod (once)
   --version | --help
@@ -74,7 +75,7 @@ function execCommand(args) {
   if (!dashes && rest[0].startsWith('-')) {
     throw new CliError(`Unknown exec option "${rest[0]}".`, { hint: EXEC_USAGE });
   }
-  return launch({ mode: 'exec', command: rest, usesClaude: false, publishPorts, ownFixedPorts: true });
+  return launch({ mode: 'exec', command: rest, agent: null, publishPorts, ownFixedPorts: true });
 }
 
 // `shell [--no-ports]`: a shell beside a running dev server needs no ports of its own.
@@ -82,12 +83,13 @@ function shellCommand(args) {
   if (args.length > 1 || (args.length && args[0] !== '--no-ports')) {
     throw new CliError('shell takes no arguments except --no-ports; use airlock exec <cmd>.');
   }
-  return launch({ mode: 'shell', command: ['bash'], usesClaude: false, publishPorts: !args.length, ownFixedPorts: true });
+  return launch({ mode: 'shell', command: ['bash'], agent: null, publishPorts: !args.length, ownFixedPorts: true });
 }
 
 const COMMANDS = {
   shell: shellCommand,
-  claude: (args) => launch({ mode: 'claude', command: ['claude', ...args], usesClaude: true, publishPorts: true }),
+  claude: (args) => launch({ mode: 'claude', command: ['claude', ...args], agent: 'claude', publishPorts: true }),
+  agy: (args) => launch({ mode: 'agy', command: ['agy', ...args], agent: 'agy', publishPorts: true }),
   exec: execCommand,
   run,
   secret,

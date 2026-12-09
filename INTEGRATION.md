@@ -3,7 +3,7 @@
 How to wire a project into airlock: services on a Docker network, ports, secrets, and letting
 agents launch pods without permission prompts. Assumes you've done the one-time setup from the
 [README](README.md#install): `npm install -g`, `airlock build`, `claude setup-token` +
-`airlock auth`.
+`airlock auth claude` (and/or `airlock auth agy`).
 
 ---
 

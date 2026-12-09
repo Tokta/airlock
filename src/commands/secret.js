@@ -10,7 +10,7 @@ export const SECRET_HELP = `Usage: airlock secret set NAME | list [--all] | rm N
 
 Keeps this project's API keys in the macOS login keychain instead of a plaintext .env.
 Names listed under "secrets" in airlock.config.json are fetched at launch and handed to
-\`shell\` and \`exec\` pods (never \`claude\` or \`run\` pods) through a private env-file.
+\`shell\` and \`exec\` pods (never \`claude\`, \`agy\` or \`run\` pods) through a private env-file.
 
   set NAME   store a value: typed with hidden input, or piped (\`airlock secret set X < file\`)
   list       this project's stored names (never values), and whether the config uses them;

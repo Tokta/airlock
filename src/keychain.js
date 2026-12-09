@@ -9,10 +9,11 @@ import { CliError } from './ui.js';
 
 export const SERVICE = 'airlock';
 
-// Secret names are env names. ANTHROPIC_* is allowed (secrets never reach Claude's own pods, so
-// they can't switch it to API billing), but not the names the launcher sets itself: a secret is
-// added last and would override them. Keep in step with podEnvFor and buildRunArgs.
-const RESERVED = /^(HOME|PATH|AIRLOCK(_.*)?|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|GIT_CONFIG_GLOBAL|COREPACK_HOME|npm_config_store_dir|npm_config_cache|pnpm_config_store_dir|pnpm_config_cache_dir)$/;
+// Secret names are env names. ANTHROPIC_*, GEMINI_API_KEY and GOOGLE_API_KEY are allowed (secrets
+// never reach agent pods, so they can't switch Claude or Antigravity to API billing), but not the
+// names the launcher sets itself: a secret is added last and would override them. Keep in step
+// with podEnvFor and buildRunArgs.
+const RESERVED = /^(HOME|PATH|AIRLOCK(_.*)?|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|AGY_CLI_FORCE_FILE_TOKEN_STORAGE|AGY_CLI_DISABLE_AUTO_UPDATE|GIT_CONFIG_GLOBAL|COREPACK_HOME|npm_config_store_dir|npm_config_cache|pnpm_config_store_dir|pnpm_config_cache_dir)$/;
 
 export function secretNameError(name) {
   if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)) return 'is not a valid variable name';

@@ -32,7 +32,26 @@ if (cmd === 'network' && sub === 'inspect') {
 if (cmd !== 'run') process.exit(0);
 
 const envFile = args[args.indexOf('--env-file') + 1];
-record({ args, envFile: args.includes('--env-file') ? fs.readFileSync(envFile, 'utf8') : null, clientEnvPath: process.env.PATH });
+const mounts = args.filter((_, i) => args[i - 1] === '-v');
+const promptMount = mounts.find((m) => m.endsWith(':/run/airlock/prompt:ro'));
+const agyTokenMount = mounts.find((m) => m.endsWith(':/home/airlock/.gemini/antigravity-cli/antigravity-oauth-token:ro'));
+const promptDirHost = promptMount ? promptMount.split(':')[0] : null;
+const agyTokenHost = agyTokenMount ? agyTokenMount.split(':')[0] : null;
+const promptContent = promptDirHost ? fs.readFileSync(`${promptDirHost}/prompt.md`, 'utf8') : null;
+const promptEntries = promptDirHost ? fs.readdirSync(promptDirHost).sort() : null;
+const promptMode = promptDirHost ? fs.statSync(`${promptDirHost}/prompt.md`).mode & 0o777 : null;
+const agyTokenContent = agyTokenHost ? fs.readFileSync(agyTokenHost, 'utf8') : null;
+const agyTokenMode = agyTokenHost ? fs.statSync(agyTokenHost).mode & 0o777 : null;
+record({
+  args,
+  envFile: args.includes('--env-file') ? fs.readFileSync(envFile, 'utf8') : null,
+  clientEnvPath: process.env.PATH,
+  promptContent,
+  promptEntries,
+  promptMode,
+  agyTokenContent,
+  agyTokenMode,
+});
 
 if (process.env.FAKE_APPEND) {
   const [file, text] = process.env.FAKE_APPEND.split('\n');

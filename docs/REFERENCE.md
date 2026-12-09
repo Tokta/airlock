@@ -18,12 +18,13 @@ Full reference for airlock. For the short version, see the [README](../README.md
 
 ## Install
 
-Requirements: **Docker** (Desktop, OrbStack, Colima or Engine), **Node.js 20+**, and a Claude subscription (for `claude setup-token`).
+Requirements: **Docker** (Desktop, OrbStack, Colima or Engine), **Node.js 20+**, and a Claude and/or Google Antigravity subscription.
 
 ```sh
 npm install -g /path/to/airlock    # or: cd /path/to/airlock && npm link
 airlock build
-claude setup-token && airlock auth
+claude setup-token && airlock auth claude
+airlock auth agy                   # Google Antigravity (optional)
 airlock doctor                     # checks everything
 ```
 
@@ -34,11 +35,12 @@ airlock doctor                     # checks everything
 | Command | What it does |
 |---|---|
 | `airlock` / `airlock shell [--no-ports]` | bash shell in the pod |
-| `airlock claude [args…]` | Claude in the pod; args passed through unchanged |
+| `airlock claude [args…]` | Claude Code in the pod; args passed through unchanged |
+| `airlock agy [args…]` | Antigravity CLI (`agy`) in the pod; args passed through unchanged |
 | `airlock exec [--no-ports] <cmd> [args…]` | any command in the pod, e.g. `airlock exec pnpm dev`; `--no-ports` for commands that serve nothing (`exec --no-ports pnpm test`) |
-| `airlock run …` | headless Claude task with `--print --dangerously-skip-permissions` (below) |
-| `airlock build [--claude-version V]` | build or rebuild the image |
-| `airlock auth [--from-env] [--remove]` | store the login token from `claude setup-token` |
+| `airlock run …` | headless agent task (`--agent claude\|agy`) with `--dangerously-skip-permissions` (below) |
+| `airlock build [--claude-version V] [--keep-agy] [--no-agy]` | build or rebuild the image |
+| `airlock auth <claude\|agy> [--from-env] [--from-file F] [--remove]` | store a Claude setup-token or run the Antigravity browser OAuth sign-in |
 | `airlock init` | create (and trust) `airlock.config.json` for the current project |
 | `airlock shims` | write launchers so `pnpm`, `npm`, `node` & co. run in a pod in projects that opted in (see [Host shims](#host-shims)) |
 | `airlock secret set NAME` / `list` / `rm NAME` | this project's API keys in the macOS keychain, for `shell` and `exec` pods (see [Secrets](#secrets)) |
@@ -57,13 +59,15 @@ One command, no shell plumbing — designed for agents that orchestrate other ag
 
 ```sh
 airlock run --model opus --prompt-file /abs/scratchpad/step-6b1.md --out /abs/scratchpad/impl-6b1
+airlock run --agent agy --model gemini-4-neon-high --prompt-file /abs/scratchpad/step-6b1.md --out /abs/scratchpad/impl-6b1
 ```
 
-- Runs `claude --print --dangerously-skip-permissions --output-format text [--model …]` in a fresh pod.
-- Feeds the prompt on stdin — no `"$(cat …)"`, nothing in the host's process list.
+- `--agent claude|agy` selects the agent (default: `defaultAgent` in `~/.config/airlock/settings.json`, else `claude`).
+- For `claude`: runs `claude --print --dangerously-skip-permissions --output-format text [--model …]` and feeds the prompt on stdin (never on the command line).
+- For `agy`: runs `agy --dangerously-skip-permissions --disable-slash-commands --output-format text [--model …] --add-dir /run/airlock/prompt [extra] --print "Read /run/airlock/prompt/prompt.md …"` with the prompt mounted read-only at `/run/airlock/prompt/prompt.md` (never on the command line, no `ARG_MAX` limit, no nested `--sandbox`).
 - With `--out BASE`: writes `BASE.out`, `BASE.err`, `BASE.exit`, then prints `exit=<code>`. Without it, streams to stdout/stderr.
-- Exits with Claude's exit code.
-- `--prompt TEXT` for short prompts, `--output-format json`, `--ports` to publish the config's ports; anything after `--` goes to `claude` verbatim.
+- Exits with the agent's exit code.
+- `--prompt TEXT` for short prompts, `--output-format text|json|stream-json`, `--ports` to publish the config's ports; anything after `--` goes to the agent verbatim (e.g. `-- --max-turns 30` for Claude, `-- --effort high --print-timeout 15m` for `agy`).
 - `--prompt-file` and `--out` must be in the system temp dir, `/tmp`, `/var/tmp` (agent scratchpads live there) or a `runDirs` entry of `~/.config/airlock/settings.json`. `--prompt-file` may also be in the project; `--out` may not.
 
 Because it's a single plain command, one permission rule covers every way an agent calls it — see [INTEGRATION.md](../INTEGRATION.md#2-agent-permissions).
@@ -101,7 +105,7 @@ It must be a project: airlock refuses `/`, your home directory, anything contain
 | `env` | Extra environment for the pod. `${VAR}` comes from `envFile` only — never from your host environment. Unset variables are an error; `$$` is a literal `$`. |
 | `resources` | `pids` (default 4096), `memory`, `cpus`. |
 | `readOnly` | Project files and folders your host runs, which pods must not change (see [Project files that would run on your host](#project-files-that-would-run-on-your-host)). Paths relative to the project; no `..`, nothing under `node_modules` or `.git`. |
-| `secrets` | Names of keychain secrets to hand to `shell` and `exec` pods, e.g. `["RESEND_API_KEY"]` (see [Secrets](#secrets)). Never `claude` or `run` pods. |
+| `secrets` | Names of keychain secrets to hand to `shell` and `exec` pods, e.g. `["RESEND_API_KEY"]` (see [Secrets](#secrets)). Never `claude`, `agy` or `run` pods. |
 | `shims` | `{"host": ["dev"]}`: package commands typed on the host go to a pod, except these scripts (see [Host shims](#host-shims)). |
 
 **The config must be approved.** The file lives in the project, which pods can write — so airlock only uses a config whose exact content you've approved. `init` approves what it creates; after any edit (yours or a pod's), run `airlock trust` to review and approve it. Interactive launches ask; unattended ones (`run` from an agent, no terminal) refuse to start. Approvals live in `~/.config/airlock/trust/`, which no pod can reach.
@@ -125,7 +129,7 @@ Inside the pod, `AIRLOCK_PORT_3000=52341` etc. tell your app its host-side URL. 
 ```
 
 - **`exec` and `shell`** publish it on `127.0.0.1:3000` itself, with `AIRLOCK_PORT_3000=3000`. It is never moved to another port. If 3000 is taken (something answers on `127.0.0.1` or `::1`, or holds it, including another pod), the pod refuses to start: `port 3000 is in use — is the dev server already running?`. Two pods started at the same instant can both pass that check; the second then fails in `docker run` with "ports are not available".
-- **`claude` and `run --ports`** publish it on a free host port, like any other entry. So an agent pod's own server never takes the real port, where it would receive OAuth redirects meant for your app and could register a service worker that outlives the pod. This does not keep agent-written code off that origin: the dev server serves whatever is in the project, including files an agent changed or added.
+- **`claude`, `agy` and `run --ports`** publish it on a free host port, like any other entry. So an agent pod's own server never takes the real port, where it would receive OAuth redirects meant for your app and could register a service worker that outlives the pod. This does not keep agent-written code off that origin: the dev server serves whatever is in the project, including files an agent changed or added.
 
 Use `airlock exec --no-ports pnpm test` (or `shell --no-ports`) for anything that serves nothing, so it can run beside `pnpm dev`.
 
@@ -136,8 +140,8 @@ Use `airlock exec --no-ports pnpm test` (or `shell --no-ports`) for anything tha
 The in-pod `/login` browser flow doesn't work (the OAuth redirect is rejected), so pods use a **long-lived token**:
 
 ```sh
-claude setup-token     # on the host; opens the browser, prints a token (needs a Claude subscription)
-airlock auth        # paste it (hidden input), or: airlock auth < token.txt
+claude setup-token          # on the host; opens the browser, prints a token (needs a Claude subscription)
+airlock auth claude         # paste it (hidden input), or: airlock auth claude < token.txt
 ```
 
 This is a login for **your Claude subscription** (Pro/Max), the same plan you use on the host: usage counts against your plan's limits, and nothing is billed as API usage. It's an OAuth token (`sk-ant-oat…`), not an API key (`sk-ant-api…`).
@@ -145,10 +149,21 @@ This is a login for **your Claude subscription** (Pro/Max), the same plan you us
 Where it lives and who can see it:
 
 - **The token file** is `~/.config/airlock/oauth-token` (mode 0600), in a folder that is never mounted into any pod. A pod can't read, change or replace that file.
-- **The token itself** is handed to the pods that run Claude, `airlock claude` and `airlock run`, as the `CLAUDE_CODE_OAUTH_TOKEN` environment variable (through a private env-file, not the command line), because Claude inside the pod needs it to log in. So **anything running in those pods can read it** (`echo $CLAUDE_CODE_OAUTH_TOKEN`) and, with the network open, send it elsewhere — treat it like a password to your Claude plan. If you suspect a pod misbehaved, create a new one with `claude setup-token` and run `airlock auth`.
+- **The token itself** is handed to the pods that run Claude, `airlock claude` and `airlock run`, as the `CLAUDE_CODE_OAUTH_TOKEN` environment variable (through a private env-file, not the command line), because Claude inside the pod needs it to log in. So **anything running in those pods can read it** (`echo $CLAUDE_CODE_OAUTH_TOKEN`) and, with the network open, send it elsewhere — treat it like a password to your Claude plan. If you suspect a pod misbehaved, create a new one with `claude setup-token` and run `airlock auth claude`.
 - **`airlock shell` and `airlock exec` get no token**, so a package running under `exec pnpm dev` can't read it directly. It can still write files that a later `claude` or `run` pod of the same project loads (its `node_modules`, the pod's `~/.claude`), and code planted there runs with the token. `claude` started by hand in a shell pod is not logged in; use `airlock claude` instead.
 
 It doesn't refresh or rotate, so parallel pods can't log each other out — no shared credentials file, no refresh races.
+
+**Google Antigravity (`agy`):**
+
+```sh
+airlock auth agy       # starts an isolated container (no project mounted); open URL, paste code
+```
+
+- Uses your Google AI Pro / Ultra subscription plan.
+- Stored host-only in `~/.config/airlock/agy-oauth-token` (mode 0600).
+- At launch, `airlock agy` and `airlock run --agent agy` get a private per-run read-only copy mounted at `/home/airlock/.gemini/antigravity-cli/antigravity-oauth-token` (with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`). Each project's `agy` sessions/settings live in `~/.airlock/agy-pods/<project>/`, mounted only into `agy` pods.
+- `claude`, `shell` and `exec` pods never receive the Antigravity token or mount `~/.airlock/agy-pods/`, and `agy` pods never receive the Claude token or project keychain secrets.
 
 ## Secrets
 
@@ -166,7 +181,7 @@ airlock secret rm RESEND_API_KEY
 
 - Each is a generic password with service `airlock` and account `<project key>/<NAME>`. The project key is the name of the project's state dir, which comes from its path: a project can only fetch its own secrets, whatever its config says. Move or rename the project and you set them again (`secret list --all` shows the old ones). Values are printable ASCII, and go to `/usr/bin/security` on stdin, never on a command line.
 - At launch, each listed name is read from the keychain and passed through the private env-file, like the login token. One that isn't stored, or can't be read (a locked keychain over SSH), is skipped with a warning, so the app runs as it would without the key.
-- **Only `shell` and `exec` pods get them, never `claude` or `run`.** It keeps `ANTHROPIC_API_KEY` away from Claude's pods, where it would switch Claude from your subscription to API billing; so a secret may use that name, while `env` may not. `claude` started by hand inside such a pod (`exec claude`, or in a `shell`) does see them, and `exec claude` warns about it.
+- **Only `shell` and `exec` pods get them, never `claude`, `agy` or `run`.** It keeps `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` away from agent pods, where they could switch agents from your subscription to API billing; so a secret may use those names, while `env` may not. `claude` or `agy` started by hand inside such a pod (`exec claude`, `exec agy`, or in a `shell`) does see them, and `exec` warns about it.
 
 What this does **not** do:
 
@@ -301,8 +316,8 @@ PIDS=512 airlock            # lower the process cap
 
 - `~/.config/airlock/` — host-only: login token, config approvals, built image ID, settings, the `shims/` launchers if you ran `airlock shims`, and short-lived private run files.
 - On macOS, the keychain items you store with `airlock secret set` (service `airlock`). `uninstall` leaves them; remove them with `airlock secret rm`, or in Keychain Access for a project that moved (`secret list --all` shows them).
-- `~/.airlock/pods/` — one Claude state dir per project (sessions, settings). Its `pkg-cache/` folder holds the project's package-manager caches (corepack's pnpm downloads, the pnpm store and metadata cache, the npm cache), so pods don't download everything again on every launch. Each project keeps its own copy, typically tens of MB. `airlock uninstall` removes them, and deleting a project's `pkg-cache/` is always safe. A project's `env` can point any of `COREPACK_HOME`, `pnpm_config_store_dir`, `pnpm_config_cache_dir` and `npm_config_cache` elsewhere.
-- The `airlock` Docker image (~700 MB), the `node:24-slim` base, and build cache.
+- `~/.airlock/pods/` — one Claude state dir per project (sessions, settings) and its `pkg-cache/` folder (corepack's pnpm downloads, the pnpm store and metadata cache, the npm cache). `~/.airlock/agy-pods/` — one Antigravity CLI state dir per project (mounted only into `agy` pods). `airlock uninstall` removes both, and deleting a project's `pkg-cache/` is always safe. A project's `env` can point any of `COREPACK_HOME`, `pnpm_config_store_dir`, `pnpm_config_cache_dir` and `npm_config_cache` elsewhere.
+- The `airlock` Docker image (~1 GB with both Claude Code and Antigravity CLI, or ~700 MB with `--no-agy`), the `node:24-slim` base, and build cache.
 - The global `airlock` command (a symlink created by `npm install -g`).
 - In the project: an empty `.claude/` and `.git/hooks/` if they were missing, and any quarantined files. On macOS, while a pod runs, the immutable flag on its read-only files (see above).
 - While running: one container per pod, one watchdog process, and published ports on `127.0.0.1`.
@@ -350,4 +365,4 @@ npm test    # node:test; uses a fake docker, no daemon needed
 
 MIT — see [`LICENSE`](../LICENSE).
 
-Claude Code is a separate product owned by Anthropic, PBC, and is **not** redistributed by this project — `airlock build` fetches it from npm at build time. This project is not affiliated with, endorsed by, or sponsored by Anthropic, PBC. "Claude" and "Claude Code" are trademarks of Anthropic, PBC, referenced here nominatively.
+Claude Code is a separate product owned by Anthropic, PBC, and Google Antigravity CLI (`agy`) is a separate product owned by Google LLC; neither is redistributed by this project — `airlock build` fetches them at build time. This project is not affiliated with, endorsed by, or sponsored by Anthropic, PBC or Google LLC. "Claude", "Claude Code", "Google", "Gemini" and "Antigravity" are trademarks of their respective owners, referenced here nominatively.

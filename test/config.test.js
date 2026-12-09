@@ -69,8 +69,8 @@ test('loadConfig resolves env from envFile and validates', () => {
   assert.deepEqual(loadConfig({ root: dir, configPath }).shims, { host: [] });
   fs.writeFileSync(configPath, JSON.stringify({ shims: { host: ['dev', 'deploy:prod'] } }));
   assert.deepEqual(loadConfig({ root: dir, configPath }).shims, { host: ['dev', 'deploy:prod'] });
-  fs.writeFileSync(configPath, JSON.stringify({ secrets: ['ANTHROPIC_API_KEY', 'RESEND_API_KEY'] }));
-  assert.deepEqual(loadConfig({ root: dir, configPath }).secrets, ['ANTHROPIC_API_KEY', 'RESEND_API_KEY'], 'ANTHROPIC_* allowed: secrets never reach Claude');
+  fs.writeFileSync(configPath, JSON.stringify({ secrets: ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'RESEND_API_KEY'] }));
+  assert.deepEqual(loadConfig({ root: dir, configPath }).secrets, ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'RESEND_API_KEY'], 'API keys allowed in secrets: secrets never reach agent pods');
   assert.deepEqual(config.ports, [{ port: 3000, fixed: false }, { port: 3131, fixed: false }]);
   fs.writeFileSync(configPath, JSON.stringify({ ports: [{ port: 3000, fixed: true }, 3131, { port: 8080 }, { port: 9000, fixed: false }] }));
   assert.deepEqual(loadConfig({ root: dir, configPath }).ports, [
@@ -98,6 +98,12 @@ test('loadConfig resolves env from envFile and validates', () => {
   bad({ ports: 3000 }, /must be an array/);
   bad({ env: { 'A-B': 'x' } }, /not a valid variable name/);
   bad({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'x' } }, /reserved/);
+  bad({ env: { GEMINI_API_KEY: 'x' } }, /reserved/);
+  bad({ env: { GOOGLE_API_KEY: 'x' } }, /reserved/);
+  bad({ env: { GOOGLE_GENAI_USE_VERTEXAI: 'true' } }, /reserved/);
+  bad({ env: { AGY_ADC_AUTH: 'true' } }, /reserved/);
+  bad({ env: { ANTIGRAVITY_APP_DATA_DIR: '/tmp' } }, /reserved/);
+  bad({ env: { GOOGLE_APPLICATION_CREDENTIALS: '/tmp/a.json' } }, /reserved/);
   bad({ env: { HOME: 'x' } }, /reserved/);
   bad({ envFile: '/etc/passwd' }, /relative to the project/);
   bad({ envFile: '../outside.env' }, /not found|outside the project/);
@@ -113,6 +119,8 @@ test('loadConfig resolves env from envFile and validates', () => {
   bad({ secrets: 'A' }, /"secrets" must be an array/);
   bad({ secrets: ['A-B'] }, /not a valid variable name/);
   bad({ secrets: ['CLAUDE_CODE_OAUTH_TOKEN'] }, /set by airlock itself/);
+  bad({ secrets: ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] }, /set by airlock itself/);
+  bad({ secrets: ['AGY_CLI_DISABLE_AUTO_UPDATE'] }, /set by airlock itself/);
   bad({ secrets: ['GIT_CONFIG_GLOBAL'] }, /set by airlock itself/);
   bad({ secrets: ['A', 'A'] }, /duplicates/);
   bad({ secrets: ['A'], env: { A: 'x' } }, /both "env" and "secrets"/);

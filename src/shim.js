@@ -379,7 +379,7 @@ export async function shimMain(tool, args) {
     // as with a plain `airlock exec`. No keychain secrets: every `pnpm install` would hand them
     // to postinstall scripts. An explicit `airlock exec` still gets them.
     return await launch({
-      mode: 'exec', command: [tool, ...args], cwd: where.cwd, usesClaude: false, publishPorts: false, secrets: false, quiet: true,
+      mode: 'exec', command: [tool, ...args], cwd: where.cwd, agent: null, publishPorts: false, secrets: false, quiet: true,
     });
   } catch (e) {
     if (!(e instanceof CliError)) throw e;

@@ -9,7 +9,7 @@ import { CliError, bold, detail, info, ok } from '../ui.js';
 export const UNINSTALL_HELP = `Usage: airlock uninstall [--yes]
 
 Removes the '${IMAGE}' image, the pods' state (~/.airlock: session history, package caches) and the host-only
-state (~/.config/airlock: login token, trusted configs).
+state (~/.config/airlock: login tokens, trusted configs).
 Does not remove the airlock command itself (\`npm uninstall -g airlock\`), or keychain
 secrets stored with \`airlock secret set\` (remove those with \`airlock secret rm\`).`;
 
@@ -43,7 +43,7 @@ export async function uninstall(argv) {
   const dirs = [hostDir(), stateRoot()];
   info('Will remove');
   detail(`image: ${IMAGE}`);
-  detail(`dir:   ${dirs[0]} (login token, trusted configs)`);
+  detail(`dir:   ${dirs[0]} (login tokens, trusted configs)`);
   detail(`dir:   ${dirs[1]} (pod session history, package caches)`);
 
   if (!values.yes) {

@@ -2,14 +2,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hostDir, hostSettingsPath, tokenPath } from './paths.js';
+import { agyTokenPath, hostDir, hostSettingsPath, tokenPath } from './paths.js';
 import { ensurePrivateDir, readRegularFile, writeFileAtomic } from './safefs.js';
 import { CliError } from './ui.js';
 
-// ── Login token ───────────────────────────────────────────────────────────────────────────────
-// A long-lived token from `claude setup-token`, handed to each pod as CLAUDE_CODE_OAUTH_TOKEN.
-// Unlike a copied OAuth login it never refreshes or rotates, so pods share nothing writable about
-// the login: no credentials file in the pod state, no refresh races, no lock.
+export const AGENTS = ['claude', 'agy'];
+
+// ── Login tokens ──────────────────────────────────────────────────────────────────────────────
+// Claude: a long-lived token from `claude setup-token`, handed to Claude pods as
+// CLAUDE_CODE_OAUTH_TOKEN. Never rotates, so parallel pods share nothing writable.
+// Antigravity (`agy`): the OAuth token file written by `agy`'s file-based token storage during
+// `airlock auth agy`, kept host-only and copied per-run into `agy` pods only (mounted read-only).
 
 export function readToken() {
   try {
@@ -31,8 +34,31 @@ export function saveToken(token) {
   writeFileAtomic(tokenPath(), `${token}\n`);
 }
 
+const MAX_AGY_TOKEN = 64 * 1024;
+
+export function readAgyToken() {
+  try {
+    const bytes = readRegularFile(agyTokenPath(), MAX_AGY_TOKEN);
+    return bytes && bytes.length ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+export function validateAgyToken(data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  if (!buf.toString('utf8').trim()) throw new CliError('No Antigravity login token given.');
+  if (buf.length > MAX_AGY_TOKEN) throw new CliError(`Antigravity login token is too large (${buf.length} bytes).`);
+  return buf;
+}
+
+export function saveAgyToken(data) {
+  ensurePrivateDir(hostDir());
+  writeFileAtomic(agyTokenPath(), validateAgyToken(data));
+}
+
 // ── Host settings ─────────────────────────────────────────────────────────────────────────────
-// ~/.config/airlock/settings.json, e.g. {"runDirs": ["/Users/me/scratch"]}
+// ~/.config/airlock/settings.json, e.g. {"runDirs": ["/Users/me/scratch"], "defaultAgent": "claude"}
 
 function hostSettings() {
   try {
@@ -41,6 +67,15 @@ function hostSettings() {
   } catch (e) {
     throw new CliError(`Could not read ${hostSettingsPath()}: ${e.message}`);
   }
+}
+
+export function defaultAgent() {
+  const a = hostSettings().defaultAgent;
+  if (a === undefined) return 'claude';
+  if (typeof a !== 'string' || !AGENTS.includes(a)) {
+    throw new CliError(`${hostSettingsPath()}: "defaultAgent" must be one of ${AGENTS.join(', ')}.`);
+  }
+  return a;
 }
 
 function realOrNull(p) {

@@ -317,19 +317,26 @@ test('pod state: per project, planted .claude.json symlink replaced, no credenti
   assert.ok(!fs.existsSync(path.join(pods, stateName, '.credentials.json')));
 });
 
-test('auth: stores the token host-only (0600) and removes the legacy copied login', async () => {
+test('auth claude: stores the token host-only (0600) and removes the legacy copied login', async () => {
   const s = sandbox();
   const legacy = path.join(s.home, '.airlock', '.credentials.json');
   fs.mkdirSync(path.dirname(legacy), { recursive: true });
   fs.writeFileSync(legacy, '{}');
-  const res = await cli(['auth'], { cwd: s.project, env: s.env, input: `${TOKEN}\n` });
+  const bare = await cli(['auth'], { cwd: s.project, env: s.env });
+  assert.equal(bare.code, 2);
+  assert.match(bare.stdout, /Usage: airlock auth <claude \| agy>/);
+  const bareFlag = await cli(['auth', '--remove'], { cwd: s.project, env: s.env });
+  assert.equal(bareFlag.code, 1);
+  assert.match(bareFlag.stderr, /Specify an agent/);
+
+  const res = await cli(['auth', 'claude'], { cwd: s.project, env: s.env, input: `${TOKEN}\n` });
   assert.equal(res.code, 0, res.stderr);
   const file = path.join(s.hostDir, 'oauth-token');
   assert.equal(fs.readFileSync(file, 'utf8'), `${TOKEN}\n`);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(fs.statSync(s.hostDir).mode & 0o777, 0o700);
   assert.ok(!fs.existsSync(legacy));
-  assert.equal((await cli(['auth'], { cwd: s.project, env: s.env, input: 'bad token\n' })).code, 1);
+  assert.equal((await cli(['auth', 'claude'], { cwd: s.project, env: s.env, input: 'bad token\n' })).code, 1);
 });
 
 test('guide: agent briefing plus live status, and writes nothing', async () => {
@@ -338,7 +345,7 @@ test('guide: agent briefing plus live status, and writes nothing', async () => {
   fs.writeFileSync(path.join(s.project, 'airlock.config.json'), '{}');
   const res = await cli(['guide'], { cwd: s.project, env: s.env });
   assert.equal(res.code, 0, res.stderr);
-  assert.match(res.stdout, /airlock run --model opus --prompt-file/);
+  assert.match(res.stdout, /airlock run --agent claude --model opus --prompt-file/);
   assert.match(res.stdout, /\.agents\/, \.agent\/, _agents\/, _agent\/, \.gemini\//);
   assert.match(res.stdout, /Never run `airlock trust`/);
   assert.match(res.stdout, /FAIL config: new or changed/);
@@ -593,4 +600,215 @@ test('agent config dirs are mounted read-only when present and quarantined when 
   assert.ok(!args.some((a) => a.includes('.gemini')), 'missing .gemini not mounted');
   assert.match(res.stderr, /created \.gemini.*Quarantined/);
   assert.equal(kind(gemini), 'missing', 'planted .gemini quarantined after run');
+});
+
+const AGY_TOKEN = JSON.stringify({ access_token: 'ya29.fake', refresh_token: '1//fake-refresh' });
+
+test('run --agent agy: prompt mounted read-only (not argv), --print last, no --sandbox, outputs and cleanup', async () => {
+  const s = ready();
+  fs.writeFileSync(path.join(s.hostDir, 'agy-oauth-token'), AGY_TOKEN);
+  const bigPrompt = `secret multi-line prompt\n${'x'.repeat(20_000)}`;
+  fs.writeFileSync(path.join(s.dir, 'task.md'), bigPrompt);
+  const out = path.join(s.dir, 'scratch', 'agy-1');
+
+  const res = await cli([
+    'run', '--agent', 'agy', '--model', 'gemini-4-neon-high', '--output-format', 'json',
+    '--prompt-file', path.join(s.dir, 'task.md'), '--out', out, '--', '--effort', 'high', '--print-timeout', '10m',
+  ], { cwd: s.project, env: { ...s.env, FAKE_EXIT: '2' } });
+
+  assert.equal(res.code, 2, res.stderr);
+  assert.equal(res.stdout, 'exit=2\n');
+  assert.equal(fs.readFileSync(`${out}.err`, 'utf8'), 'fake-stderr\n');
+  assert.equal(fs.readFileSync(`${out}.exit`, 'utf8'), '2\n');
+
+  const { args, envFile, promptContent, promptEntries, promptMode, agyTokenContent, agyTokenMode } = s.runs()[0];
+  const cmd = args.slice(args.indexOf('airlock') + 1);
+  assert.deepEqual(cmd, [
+    'agy', '--dangerously-skip-permissions', '--disable-slash-commands',
+    '--output-format', 'json', '--model', 'gemini-4-neon-high',
+    '--add-dir', '/run/airlock/prompt',
+    '--effort', 'high', '--print-timeout', '10m',
+    '--print', 'Read /run/airlock/prompt/prompt.md in full and follow every instruction inside it.',
+  ]);
+  assert.ok(!cmd.includes('--sandbox'), 'never pass --sandbox inside Docker');
+  assert.ok(!args.join(' ').includes('secret multi-line prompt'), 'prompt never on argv');
+  assert.equal(promptContent, bigPrompt, 'full prompt mounted read-only at /run/airlock/prompt/prompt.md');
+  assert.deepEqual(promptEntries, ['prompt.md'], 'prompt mount contains only prompt.md (never env or tokens)');
+  assert.equal(promptMode, 0o400);
+  assert.equal(agyTokenContent, AGY_TOKEN, 'private copy of agy token mounted read-only');
+  assert.equal(agyTokenMode, 0o400);
+  assert.match(envFile, /^AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1$/m);
+  assert.match(envFile, /^AGY_CLI_DISABLE_AUTO_UPDATE=true$/m);
+  assert.doesNotMatch(envFile, /CLAUDE_CODE_OAUTH_TOKEN/, 'agy pod never gets Claude token');
+  assert.deepEqual(fs.readdirSync(path.join(s.hostDir, 'run')), [], 'private run files cleaned up');
+  for (const ro of ['.git/hooks', '.git/config', '.claude']) {
+    const p = path.join(s.project, ro);
+    assert.ok(args.includes(`${p}:${p}:ro`), ro);
+  }
+});
+
+test('three-way credential and secret isolation across claude, agy, shell and exec pods', async () => {
+  const s = ready();
+  fs.writeFileSync(path.join(s.hostDir, 'agy-oauth-token'), AGY_TOKEN);
+  fs.writeFileSync(path.join(s.project, 'airlock.config.json'), JSON.stringify({ secrets: ['ANTHROPIC_API_KEY', 'GEMINI_API_KEY'] }));
+  await trustConfig(s);
+  assert.equal((await cli(['secret', 'set', 'ANTHROPIC_API_KEY'], { cwd: s.project, env: s.env, input: 'sk-ant-api-1' })).code, 0);
+  assert.equal((await cli(['secret', 'set', 'GEMINI_API_KEY'], { cwd: s.project, env: s.env, input: 'AIza-fake-key' })).code, 0);
+
+  const claude = await cli(['claude', '--version'], { cwd: s.project, env: s.env });
+  assert.equal(claude.code, 0, claude.stderr);
+  const agy = await cli(['agy', '--version'], { cwd: s.project, env: s.env });
+  assert.equal(agy.code, 0, agy.stderr);
+  const agyRun = await cli(['run', '--agent', 'agy', '--prompt', 'hi'], { cwd: s.project, env: s.env });
+  assert.equal(agyRun.code, 0, agyRun.stderr);
+  const shell = await cli(['shell'], { cwd: s.project, env: s.env });
+  assert.equal(shell.code, 0, shell.stderr);
+  const execAgy = await cli(['exec', 'agy', '--version'], { cwd: s.project, env: s.env });
+  assert.equal(execAgy.code, 0, execAgy.stderr);
+  assert.match(execAgy.stderr, /this pod runs agy with the project's secrets .*GEMINI_API_KEY can bill to the API/);
+
+  const [claudePod, agyPod, agyRunPod, shellPod, execPod] = s.runs();
+  // Claude pod: Claude token only.
+  assert.match(claudePod.envFile, /CLAUDE_CODE_OAUTH_TOKEN/);
+  assert.equal(claudePod.agyTokenContent, null);
+  assert.ok(!claudePod.args.some((a) => a.includes('agy-pods')));
+  assert.doesNotMatch(claudePod.envFile, /ANTHROPIC_API_KEY|GEMINI_API_KEY/);
+
+  // Agy pods: Agy token only, sibling gemini and antigravity-cli mounts.
+  for (const pod of [agyPod, agyRunPod]) {
+    assert.equal(pod.agyTokenContent, AGY_TOKEN);
+    assert.ok(pod.args.some((a) => a.includes('agy-pods') && a.endsWith('/gemini:/home/airlock/.gemini')));
+    assert.ok(pod.args.some((a) => a.includes('agy-pods') && a.endsWith('/antigravity-cli:/home/airlock/.gemini/antigravity-cli')));
+    assert.doesNotMatch(pod.envFile, /CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GEMINI_API_KEY/);
+  }
+
+  // Shell & exec pods: project secrets only, neither agent login.
+  for (const pod of [shellPod, execPod]) {
+    assert.match(pod.envFile, /^ANTHROPIC_API_KEY=sk-ant-api-1$/m);
+    assert.match(pod.envFile, /^GEMINI_API_KEY=AIza-fake-key$/m);
+    assert.doesNotMatch(pod.envFile, /CLAUDE_CODE_OAUTH_TOKEN/);
+    assert.equal(pod.agyTokenContent, null);
+    assert.ok(!pod.args.some((a) => a.includes('agy-pods')));
+  }
+});
+
+test('agy pod state: sibling mount roots, seeds settings.json, replaces planted symlinks, no token without auth', async () => {
+  const s = ready();
+  fs.writeFileSync(path.join(s.hostDir, 'agy-oauth-token'), AGY_TOKEN);
+  assert.equal((await cli(['agy', '--version'], { cwd: s.project, env: s.env })).code, 0);
+
+  const agyPods = path.join(s.home, '.airlock', 'agy-pods');
+  const [stateName] = fs.readdirSync(agyPods);
+  const gemDir = path.join(agyPods, stateName, 'gemini');
+  const cliDir = path.join(agyPods, stateName, 'antigravity-cli');
+  assert.equal(kind(gemDir), 'dir');
+  assert.equal(kind(cliDir), 'dir');
+  const settings = path.join(cliDir, 'settings.json');
+  const placeholder = path.join(cliDir, 'antigravity-oauth-token');
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {
+    trustedWorkspaces: [s.project],
+    enableTerminalSandbox: false,
+  });
+  assert.equal(fs.readFileSync(placeholder, 'utf8'), '', 'pod-writable state holds only an empty placeholder');
+
+  // Planted symlinks on both settings.json and placeholder are atomically replaced without touching targets.
+  const victim = path.join(s.dir, 'victim');
+  fs.writeFileSync(victim, 'ORIGINAL');
+  fs.rmSync(settings);
+  fs.symlinkSync(victim, settings);
+  fs.rmSync(placeholder);
+  fs.symlinkSync(victim, placeholder);
+  assert.equal((await cli(['agy', '--version'], { cwd: s.project, env: s.env })).code, 0);
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL');
+  assert.ok(!fs.lstatSync(settings).isSymbolicLink());
+  assert.ok(!fs.lstatSync(placeholder).isSymbolicLink());
+  assert.equal(fs.readFileSync(placeholder, 'utf8'), '');
+
+  // Without a stored agy token: warns, omits token mount, and removes any leftover placeholder.
+  fs.rmSync(path.join(s.hostDir, 'agy-oauth-token'));
+  const noTok = await cli(['run', '--agent', 'agy', '--prompt', 'hi'], { cwd: s.project, env: s.env });
+  assert.equal(noTok.code, 0, noTok.stderr);
+  assert.match(noTok.stderr, /No Antigravity login token/);
+  assert.equal(s.runs()[2].agyTokenContent, null);
+  assert.equal(kind(placeholder), 'missing', 'no 0-byte token file left when unauthenticated');
+});
+
+test('auth agy: stores host-only (0600) via pipe or --from-file, validates errors, and --remove isolates agents', async () => {
+  const s = ready();
+  const res = await cli(['auth', 'agy'], { cwd: s.project, env: s.env, input: AGY_TOKEN });
+  assert.equal(res.code, 0, res.stderr);
+  const file = path.join(s.hostDir, 'agy-oauth-token');
+  assert.equal(fs.readFileSync(file, 'utf8'), AGY_TOKEN);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+  const src = path.join(s.dir, 'tok.json');
+  fs.writeFileSync(src, '{"refresh_token":"updated"}');
+  const fromFile = await cli(['auth', '--agent', 'agy', '--from-file', src], { cwd: s.project, env: s.env });
+  assert.equal(fromFile.code, 0, fromFile.stderr);
+  assert.match(fromFile.stderr, /Replaced/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"refresh_token":"updated"}');
+
+  // Validation and symlink refusal on --from-file and arguments.
+  const link = path.join(s.dir, 'tok-link.json');
+  fs.symlinkSync(src, link);
+  assert.equal((await cli(['auth', 'agy', '--from-file', link], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'agy', '--from-file', ''], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'agy', '--from-file', path.join(s.dir, 'missing.json')], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', '--agent', ''], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'claude', '--agent', 'agy'], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'claude', 'extra'], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'agy', '--from-env'], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'claude', '--from-file', src], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['auth', 'bogus'], { cwd: s.project, env: s.env })).code, 1);
+
+  const rmClaude = await cli(['auth', 'claude', '--remove'], { cwd: s.project, env: s.env });
+  assert.equal(rmClaude.code, 0, rmClaude.stderr);
+  assert.equal(kind(path.join(s.hostDir, 'oauth-token')), 'missing');
+  assert.equal(kind(file), 'file', 'agy token untouched when removing claude token');
+
+  const rmAgy = await cli(['auth', 'agy', '--remove'], { cwd: s.project, env: s.env });
+  assert.equal(rmAgy.code, 0, rmAgy.stderr);
+  assert.equal(kind(file), 'missing');
+});
+
+test('defaultAgent in settings.json selects default for run; doctor and guide report both agents', async () => {
+  const s = ready();
+  fs.rmSync(path.join(s.hostDir, 'oauth-token'));
+
+  // Neither token configured: doctor fails.
+  const neither = await cli(['doctor'], { cwd: s.project, env: s.env });
+  assert.equal(neither.code, 1);
+  assert.match(neither.stderr, /no agent login token/);
+
+  // Only agy configured while defaultAgent is still claude: doctor exits 0 with a warning.
+  fs.writeFileSync(path.join(s.hostDir, 'agy-oauth-token'), AGY_TOKEN);
+  const mismatch = await cli(['doctor'], { cwd: s.project, env: s.env });
+  assert.equal(mismatch.code, 0, mismatch.stderr);
+  assert.match(mismatch.stderr, /default agent "claude" has no login token/);
+
+  // Setting defaultAgent: agy selects agy for `airlock run` and clears the doctor warning.
+  fs.writeFileSync(path.join(s.hostDir, 'settings.json'), JSON.stringify({ defaultAgent: 'agy' }));
+  const r1 = await cli(['run', '--prompt', 'hello'], { cwd: s.project, env: s.env });
+  assert.equal(r1.code, 0, r1.stderr);
+  assert.equal(s.runs()[0].args[s.runs()[0].args.indexOf('airlock') + 1], 'agy');
+  const r2 = await cli(['run', '--agent', 'claude', '--prompt', 'hello'], { cwd: s.project, env: s.env });
+  assert.equal(r2.code, 0, r2.stderr);
+  assert.equal(s.runs()[1].args[s.runs()[1].args.indexOf('airlock') + 1], 'claude');
+  assert.equal((await cli(['run', '--agent', 'bogus', '--prompt', 'hi'], { cwd: s.project, env: s.env })).code, 1);
+
+  const doc = await cli(['doctor'], { cwd: s.project, env: s.env });
+  assert.equal(doc.code, 0, doc.stderr);
+  assert.match(doc.stderr, /agy: token stored/);
+  assert.match(doc.stderr, /default agent for `airlock run`: agy/);
+  assert.doesNotMatch(doc.stderr, /has no login token/);
+  const gd = await cli(['guide'], { cwd: s.project, env: s.env });
+  assert.equal(gd.code, 0, gd.stderr);
+  assert.match(gd.stdout, /FAIL login token: missing \(claude\)/);
+  assert.match(gd.stdout, /ok {3}agy login: stored/);
+  assert.match(gd.stdout, /ok {3}default agent: agy/);
+
+  // Invalid defaultAgent fails cleanly.
+  fs.writeFileSync(path.join(s.hostDir, 'settings.json'), JSON.stringify({ defaultAgent: 'bogus' }));
+  assert.equal((await cli(['run', '--prompt', 'hi'], { cwd: s.project, env: s.env })).code, 1);
+  assert.equal((await cli(['doctor'], { cwd: s.project, env: s.env })).code, 1);
 });

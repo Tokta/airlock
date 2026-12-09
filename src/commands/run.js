@@ -2,30 +2,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { findProjectRoot } from '../config.js';
-import { allowedRunDirs } from '../host.js';
+import { AGENTS, allowedRunDirs, defaultAgent } from '../host.js';
 import { launch } from '../launch.js';
-import { hostSettingsPath } from '../paths.js';
+import { POD_PROMPT_DIR, POD_PROMPT_FILE, hostSettingsPath } from '../paths.js';
 import { createExclusive, isInside, kind, readRegularFile, realpathLoose, writeFileAtomic } from '../safefs.js';
 import { CliError } from '../ui.js';
 
-export const RUN_HELP = `Usage: airlock run (--prompt-file FILE | --prompt TEXT) [options] [-- <extra claude args>]
+export const RUN_HELP = `Usage: airlock run (--prompt-file FILE | --prompt TEXT) [options] [-- <extra agent args>]
 
-Runs one headless Claude task in a fresh pod:
-  claude --print --dangerously-skip-permissions --output-format <fmt> [--model M] [extra args]
-The prompt is fed on stdin, so there's no need for "$(cat …)" in the calling command.
+Runs one headless agent task in a fresh pod with --dangerously-skip-permissions:
+  claude: claude --print --dangerously-skip-permissions --output-format <fmt> [--model M] [extra]
+          (prompt fed on stdin; never on the command line)
+  agy:    agy --dangerously-skip-permissions --disable-slash-commands --output-format <fmt>
+          [--model M] --add-dir ${POD_PROMPT_DIR} [extra] --print "Read ${POD_PROMPT_FILE} ..."
+          (prompt mounted read-only at ${POD_PROMPT_FILE}; never on the command line)
 
 Options:
+  --agent A              claude | agy (default: "defaultAgent" in settings.json, else claude)
   --prompt-file FILE     read the prompt from FILE
   --prompt TEXT          use TEXT as the prompt (short prompts)
   --out BASE             write BASE.out (stdout), BASE.err (stderr) and BASE.exit (exit code)
                          instead of streaming; then prints "exit=<code>"
-  --model M              opus | sonnet | haiku | a full model id
+  --model M              model id passed straight through (e.g. opus, sonnet, haiku for claude;
+                         gemini-4-neon-high, gemini-4-carbon-medium, gemini-4-hydrogen-medium for agy)
   --output-format F      text (default) | json | stream-json
   --ports                publish the config's ports (off by default for headless runs)
 
 FILE and BASE must be in the system temp dir, /tmp, or a "runDirs" entry of
 ~/.config/airlock/settings.json; FILE may also be inside the project, BASE may not.
-Exits with Claude's exit code.`;
+Exits with the agent's exit code.`;
 
 const MAX_PROMPT = 5 * 1024 * 1024;
 
@@ -67,6 +72,7 @@ export async function run(argv) {
     args: own,
     allowPositionals: true,
     options: {
+      agent: { type: 'string' },
       'prompt-file': { type: 'string' },
       prompt: { type: 'string' },
       out: { type: 'string' },
@@ -81,7 +87,11 @@ export async function run(argv) {
     return 0;
   }
   if (positionals.length) {
-    throw new CliError(`Unexpected argument "${positionals[0]}".`, { hint: 'Pass extra Claude arguments after "--".' });
+    throw new CliError(`Unexpected argument "${positionals[0]}".`, { hint: 'Pass extra agent arguments after "--".' });
+  }
+  const agent = values.agent ?? defaultAgent();
+  if (!AGENTS.includes(agent)) {
+    throw new CliError(`Unknown agent "${agent}".`, { hint: `Use --agent with one of: ${AGENTS.join(', ')}.` });
   }
   if ((values['prompt-file'] === undefined) === (values.prompt === undefined)) throw new CliError('Pass exactly one of --prompt-file or --prompt.');
 
@@ -89,13 +99,26 @@ export async function run(argv) {
   const prompt = values.prompt ?? readPromptFile(values['prompt-file'], root);
   if (!prompt.trim()) throw new CliError('The prompt is empty.');
 
-  const command = ['claude', '--print', '--dangerously-skip-permissions', '--output-format', values['output-format']];
-  if (values.model) command.push('--model', values.model);
-  command.push(...extra);
-
-  // The prompt always goes over stdin (from a private host-only file), never on the command line
-  // where the host's process list would show it.
-  const common = { mode: 'run', command, usesClaude: true, publishPorts: values.ports, stdinText: prompt };
+  let command;
+  let common;
+  if (agent === 'claude') {
+    command = ['claude', '--print', '--dangerously-skip-permissions', '--output-format', values['output-format']];
+    if (values.model) command.push('--model', values.model);
+    command.push(...extra);
+    // The prompt always goes over stdin (from a private host-only file), never on the command line
+    // where the host's process list would show it.
+    common = { mode: 'run', command, agent: 'claude', publishPorts: values.ports, stdinText: prompt };
+  } else {
+    // `agy --print` takes the prompt as a flag argument (and consumes the next token even if it's a
+    // flag), and does not read plain-text prompts from stdin. Mount the prompt read-only in a
+    // private dir and put `--print` strictly last so extra flags are never swallowed and large
+    // prompts never hit ARG_MAX or the host process list. Do not pass `--sandbox` inside Docker.
+    command = ['agy', '--dangerously-skip-permissions', '--disable-slash-commands', '--output-format', values['output-format']];
+    if (values.model) command.push('--model', values.model);
+    command.push('--add-dir', POD_PROMPT_DIR, ...extra);
+    command.push('--print', `Read ${POD_PROMPT_FILE} in full and follow every instruction inside it.`);
+    common = { mode: 'run', command, agent: 'agy', publishPorts: values.ports, promptFileText: prompt };
+  }
 
   if (!values.out) return launch({ ...common, stdio: ['ignore', 'inherit', 'inherit'] });
 

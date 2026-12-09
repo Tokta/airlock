@@ -8,9 +8,11 @@ import {
   assertSafeRoot, findProjectRoot, isTrusted, loadConfig, newReadOnly, shimsOffWarning, trust, validateResources,
 } from './config.js';
 import { assertNetwork, buildRunArgs, docker, preflight } from './docker.js';
-import { readToken } from './host.js';
+import { readAgyToken, readToken } from './host.js';
 import { getSecret, secretValueError, supported } from './keychain.js';
-import { POD_CACHE_DIR, podsDir, projectStateDir, runDir, stateRoot } from './paths.js';
+import {
+  POD_CACHE_DIR, agyPodsDir, agyProjectStateDir, podsDir, projectStateDir, runDir, stateRoot,
+} from './paths.js';
 import { allocatePorts } from './ports.js';
 import { canPrompt, confirm } from './prompt.js';
 import {
@@ -84,6 +86,44 @@ function ensureProjectState(root) {
   return dir;
 }
 
+// This project's Antigravity CLI state dirs (`~/.gemini` and `~/.gemini/antigravity-cli`, mounted
+// ONLY into `agy` pods). They are siblings under an unmounted parent so both are mount roots: a pod
+// can never swap `antigravity-cli` for a symlink on the host, and seed files live at depth 1 where
+// atomic rename is safe. The real OAuth token never rests here: when `hasToken` is true we keep an
+// empty placeholder file as the bind-mount target for the private per-run read-only copy.
+function ensureAgyProjectState(root, { hasToken }) {
+  ensurePrivateDir(stateRoot());
+  ensurePrivateDir(agyPodsDir());
+  const base = agyProjectStateDir(root);
+  ensurePrivateDir(base);
+  const agyStateDir = path.join(base, 'gemini');
+  const agyCliDir = path.join(base, 'antigravity-cli');
+  ensurePrivateDir(agyStateDir);
+  ensurePrivateDir(agyCliDir);
+  const settings = path.join(agyCliDir, 'settings.json');
+  const sk = kind(settings);
+  if (sk !== 'file') {
+    if (sk === 'dir') fs.rmSync(settings, { recursive: true, force: true });
+    writeFileAtomic(settings, `${JSON.stringify({ trustedWorkspaces: [root], enableTerminalSandbox: false }, null, 2)}\n`);
+  }
+  const placeholder = path.join(agyCliDir, 'antigravity-oauth-token');
+  let pst = null;
+  try {
+    pst = fs.lstatSync(placeholder);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (hasToken) {
+    if (!pst || !pst.isFile() || pst.size !== 0) {
+      if (pst?.isDirectory()) fs.rmSync(placeholder, { recursive: true, force: true });
+      writeFileAtomic(placeholder, '');
+    }
+  } else if (pst) {
+    fs.rmSync(placeholder, { recursive: true, force: true });
+  }
+  return { agyStateDir, agyCliDir };
+}
+
 // The host's global git identity, so agents can commit without touching the (read-only) repo
 // config. Written as a global gitconfig in the pod's state dir: lower precedence than the repo's
 // own config, so a per-repo identity still wins.
@@ -143,8 +183,8 @@ function podEnvFor(root, configEnv) {
 // with an open network is exactly what should not hold the app's keys (and ANTHROPIC_API_KEY in
 // Claude's env would switch it to API billing). One that is missing or can't be read is skipped
 // with a warning, so the app runs as it does without the key.
-function readSecrets(root, names, usesClaude, command) {
-  if (!names.length || usesClaude) return {};
+function readSecrets(root, names, isAgent, command) {
+  if (!names.length || isAgent) return {};
   if (!supported()) {
     warn(`keychain secrets are macOS-only for now; not passing ${names.join(', ')}.`);
     return {};
@@ -162,11 +202,15 @@ function readSecrets(root, names, usesClaude, command) {
     }
     if (error) warn(`secret ${name} ${error}; starting without it (${bold(`airlock secret set ${name}`)}).`);
   }
-  // `exec claude` is not a Claude pod as far as the launcher knows: say where the keys are going.
-  // Only a direct `claude` is caught (not `npx claude` or `bash -c claude`); the docs and guide
-  // tell agents to use `airlock run` instead.
-  if (Object.keys(out).length && path.basename(command[0] || '') === 'claude') {
+  // `exec claude` / `exec agy` is not an agent pod as far as the launcher knows: say where the keys
+  // are going. Only a direct invocation is caught (not `npx claude` or `bash -c ...`); the docs and
+  // guide tell agents to use `airlock run` instead.
+  const bin = path.basename(command[0] || '');
+  if (Object.keys(out).length && bin === 'claude') {
     warn(`this pod runs claude with the project's secrets (${Object.keys(out).join(', ')})${out.ANTHROPIC_API_KEY ? '; ANTHROPIC_API_KEY bills it to the API' : ''}. Use ${bold('airlock claude')} for an agent.`);
+  } else if (Object.keys(out).length && bin === 'agy') {
+    const apiKey = out.GEMINI_API_KEY ? 'GEMINI_API_KEY' : (out.GOOGLE_API_KEY ? 'GOOGLE_API_KEY' : '');
+    warn(`this pod runs agy with the project's secrets (${Object.keys(out).join(', ')})${apiKey ? `; ${apiKey} can bill to the API` : ''}. Use ${bold('airlock agy')} for an agent.`);
   }
   return out;
 }
@@ -188,18 +232,23 @@ function envFileContent(env) {
 }
 
 // Starts a pod for the project containing `cwd` and resolves to the exit code of `command`.
-//   mode           label value shown by `airlock ps` (shell | claude | exec | run)
-//   usesClaude     pass the login token (and warn when there's none); false for shell/exec
-//   publishPorts   publish the config's ports on loopback (fixed ones on their own number)
-//   ownFixedPorts  publish fixed ports as themselves (exec, shell); agent pods get random ones
-//   stdio          [stdin, stdout, stderr] for the docker client ('inherit' or fds)
-//   stdinText      feed this text on the pod's stdin (via a private file, never argv)
-//   secrets        pass the config's keychain secrets (shell/exec); false for shim-started pods
-//   quiet          no banner (pod name, project, ports): for shimmed commands; warnings still show
+//   mode            label value shown by `airlock ps` (shell | claude | agy | exec | run)
+//   agent           'claude' | 'agy' | null — passes only that agent's login (and never project secrets)
+//   usesClaude      legacy alias for agent: 'claude'
+//   publishPorts    publish the config's ports on loopback (fixed ones on their own number)
+//   ownFixedPorts   publish fixed ports as themselves (exec, shell); agent pods get random ones
+//   stdio           [stdin, stdout, stderr] for the docker client ('inherit' or fds)
+//   stdinText       feed this text on the pod's stdin (via a private file, never argv)
+//   promptFileText  mount this text read-only at /run/airlock/prompt/prompt.md (for `agy`, never argv)
+//   secrets         pass the config's keychain secrets (shell/exec); false for shim-started pods
+//   quiet           no banner (pod name, project, ports): for shimmed commands; warnings still show
 export async function launch({
-  mode, command, cwd = process.cwd(), usesClaude, publishPorts, ownFixedPorts = false, stdio = 'inherit', stdinText = null,
-  secrets: withSecrets = true, quiet = false,
+  mode, command, cwd = process.cwd(), agent = null, usesClaude = false, publishPorts, ownFixedPorts = false,
+  stdio = 'inherit', stdinText = null, promptFileText = null, secrets: withSecrets = true, quiet = false,
 }) {
+  const resolvedAgent = agent ?? (usesClaude ? 'claude' : null);
+  const isAgent = resolvedAgent !== null;
+
   const { root, configPath } = findProjectRoot(cwd);
   assertSafeRoot(root);
   const config = applyEnvOverrides(loadConfig({ root, configPath }));
@@ -215,10 +264,13 @@ export async function launch({
   sweepPending(root, containerExists);
   const { pinned, readOnly } = protectedMounts(root, config.readOnly);
 
-  // Only pods that run Claude get the login token: anything in the pod can read it, and a package
-  // under `exec pnpm dev` or a `shell` has no use for it.
-  const token = usesClaude ? readToken() : null;
-  if (usesClaude && !token) warn(`No login token. Run ${bold('airlock auth')} first.`);
+  // Only pods that run a specific agent get that agent's login: anything in the pod can read it,
+  // and `shell`/`exec` pods (or the other agent) have no use for it.
+  const token = resolvedAgent === 'claude' ? readToken() : null;
+  if (resolvedAgent === 'claude' && !token) warn(`No login token. Run ${bold('airlock auth claude')} first.`);
+  const agyToken = resolvedAgent === 'agy' ? readAgyToken() : null;
+  if (resolvedAgent === 'agy' && !agyToken) warn(`No Antigravity login token. Run ${bold('airlock auth agy')} first.`);
+  const agyDirs = resolvedAgent === 'agy' ? ensureAgyProjectState(root, { hasToken: !!agyToken }) : { agyStateDir: null, agyCliDir: null };
 
   let ports = [];
   if (publishPorts && config.ports.length) {
@@ -231,69 +283,95 @@ export async function launch({
   const priv = path.join(runDir(), name);
   ensurePrivateDir(priv);
 
-  const secrets = withSecrets ? readSecrets(root, config.secrets, usesClaude, command) : {};
-  const podEnv = { ...podEnvFor(root, config.env), ...secrets };
-  if (token) podEnv.CLAUDE_CODE_OAUTH_TOKEN = token;
-  const envFile = path.join(priv, 'env');
-  writeFileAtomic(envFile, envFileContent(podEnv));
-
   let io = Array.isArray(stdio) ? [...stdio] : [stdio, stdio, stdio];
-  if (stdinText !== null) {
-    const promptFile = path.join(priv, 'stdin');
-    writeFileAtomic(promptFile, stdinText);
-    io[0] = fs.openSync(promptFile, 'r');
-  }
-
-  const [stdin, stdout] = io;
-  const stdinTty = stdin === 'inherit' ? !!process.stdin.isTTY : false;
-  const stdoutTty = stdout === 'inherit' ? !!process.stdout.isTTY : false;
-  // -i whenever stdin carries something (a terminal, a pipe, a file, a prompt file); -t only for a
-  // real terminal on both ends — passing -t with piped input makes docker fail.
-  const interactive = stdinTty || (stdin === 'inherit' ? stdinCarriesData() : stdin !== 'ignore');
-  const tty = stdinTty && stdoutTty;
-
-  const realCwd = fs.realpathSync(cwd);
-  const workdir = isInside(realCwd, root) ? realCwd : root;
-
-  const args = buildRunArgs({
-    name, mode, root, workdir, stateDir,
-    uid: process.getuid(), gid: process.getgid(),
-    interactive, tty, envFile,
-    ports, network: config.network, pinned, readOnly, resources: config.resources,
-    command,
-  });
-
-  if (!quiet) {
-    info(`airlock ${name}`);
-    detail(`project: ${clean(root)}${configPath ? '' : ' (no airlock.config.json)'}`);
-    if (config.network) detail(`network: ${config.network}`);
-    if (Object.keys(secrets).length) detail(`secrets from the keychain: ${Object.keys(secrets).join(', ')}`);
-    for (const { container, host } of ports) detail(`port ${container} → http://127.0.0.1:${host}`);
-  }
-  if (mode === 'shell') {
-    const how = secrets.ANTHROPIC_API_KEY ? 'would run on ANTHROPIC_API_KEY (API billing) with the project\'s secrets' : 'is not logged in';
-    detail(`login: none in this pod, so \`claude\` here ${how}; use ${bold('airlock claude')}`);
-  }
-
-  // The watchdog first: from the moment files are locked, something must be there to unlock them
-  // if this launcher dies (Ctrl-C now, a crash). With no record yet it has nothing to sweep.
-  const watchdog = spawn(process.execPath, [WATCHDOG, name, priv], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
-  watchdog.stdin.on('error', () => {});
-  watchdog.stdin.unref?.();
-  watchdog.unref();
-  const run = beginRun(root, name, { missing: snapshotMissing(root, config.readOnly, readOnly), readOnly, extra: config.readOnly });
-  if (run.locked.length && !quiet) {
-    detail(`locked until the pod exits (host edits to them fail meanwhile): ${run.locked.map((p) => clean(path.relative(root, p))).join(', ')}`);
-  }
-
-  // Forward signals to the docker client, whose sig-proxy passes them to the pod, and keep running
-  // until docker exits. Signals may target the launcher alone (an agent harness killing its
-  // child), so relying on the terminal's process-group delivery isn't enough.
+  let openedStdin = false;
+  let watchdog = null;
+  let runStarted = false;
   let child;
   const onSignal = (sig) => child?.kill(sig);
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, onSignal);
 
   try {
+    const secrets = withSecrets ? readSecrets(root, config.secrets, isAgent, command) : {};
+    const podEnv = { ...podEnvFor(root, config.env), ...secrets };
+    if (token) podEnv.CLAUDE_CODE_OAUTH_TOKEN = token;
+    if (resolvedAgent === 'agy') {
+      podEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+      podEnv.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+    }
+    const envFile = path.join(priv, 'env');
+    writeFileAtomic(envFile, envFileContent(podEnv));
+
+    let agyTokenFile = null;
+    if (agyToken) {
+      agyTokenFile = path.join(priv, 'agy-oauth-token');
+      writeFileAtomic(agyTokenFile, agyToken, 0o400);
+    }
+
+    let promptDir = null;
+    if (promptFileText !== null) {
+      // Dedicated subfolder so `priv` itself (which holds `env` and tokens) is never mounted.
+      promptDir = path.join(priv, 'prompt');
+      ensurePrivateDir(promptDir);
+      writeFileAtomic(path.join(promptDir, 'prompt.md'), promptFileText, 0o400);
+    }
+
+    if (stdinText !== null) {
+      const promptFile = path.join(priv, 'stdin');
+      writeFileAtomic(promptFile, stdinText);
+      io[0] = fs.openSync(promptFile, 'r');
+      openedStdin = true;
+    }
+
+    const [stdin, stdout] = io;
+    const stdinTty = stdin === 'inherit' ? !!process.stdin.isTTY : false;
+    const stdoutTty = stdout === 'inherit' ? !!process.stdout.isTTY : false;
+    // -i whenever stdin carries something (a terminal, a pipe, a file, a prompt file); -t only for a
+    // real terminal on both ends — passing -t with piped input makes docker fail.
+    const interactive = stdinTty || (stdin === 'inherit' ? stdinCarriesData() : stdin !== 'ignore');
+    const tty = stdinTty && stdoutTty;
+
+    const realCwd = fs.realpathSync(cwd);
+    const workdir = isInside(realCwd, root) ? realCwd : root;
+
+    const args = buildRunArgs({
+      name, mode, root, workdir, stateDir,
+      agyStateDir: agyDirs.agyStateDir, agyCliDir: agyDirs.agyCliDir, agyTokenFile, promptDir,
+      uid: process.getuid(), gid: process.getgid(),
+      interactive, tty, envFile,
+      ports, network: config.network, pinned, readOnly, resources: config.resources,
+      command,
+    });
+
+    if (!quiet) {
+      info(`airlock ${name}`);
+      detail(`project: ${clean(root)}${configPath ? '' : ' (no airlock.config.json)'}`);
+      if (config.network) detail(`network: ${config.network}`);
+      if (Object.keys(secrets).length) detail(`secrets from the keychain: ${Object.keys(secrets).join(', ')}`);
+      for (const { container, host } of ports) detail(`port ${container} → http://127.0.0.1:${host}`);
+    }
+    if (mode === 'shell') {
+      const how = secrets.ANTHROPIC_API_KEY ? 'would run on ANTHROPIC_API_KEY (API billing) with the project\'s secrets' : 'is not logged in';
+      const geminiKey = secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY ? ` (note: ${secrets.GEMINI_API_KEY ? 'GEMINI_API_KEY' : 'GOOGLE_API_KEY'} is set in this pod)` : '';
+      detail(`login: none in this pod, so \`claude\` here ${how}; use ${bold('airlock claude')} or ${bold('airlock agy')}${geminiKey}`);
+    }
+
+    // The watchdog first: from the moment files are locked, something must be there to unlock them
+    // if this launcher dies (Ctrl-C now, a crash). With no record yet it has nothing to sweep.
+    watchdog = spawn(process.execPath, [WATCHDOG, name, priv], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    watchdog.stdin.on('error', () => {});
+    watchdog.stdin.unref?.();
+    watchdog.unref();
+    const run = beginRun(root, name, { missing: snapshotMissing(root, config.readOnly, readOnly), readOnly, extra: config.readOnly });
+    runStarted = true;
+    if (run.locked.length && !quiet) {
+      detail(`locked until the pod exits (host edits to them fail meanwhile): ${run.locked.map((p) => clean(path.relative(root, p))).join(', ')}`);
+    }
+
+    // Forward signals to the docker client, whose sig-proxy passes them to the pod, and keep running
+    // until docker exits. Signals may target the launcher alone (an agent harness killing its
+    // child), so relying on the terminal's process-group delivery isn't enough.
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, onSignal);
+
     child = spawn('docker', args, { stdio: io, env: process.env });
     return await new Promise((resolve, reject) => {
       child.on('error', reject);
@@ -301,21 +379,25 @@ export async function launch({
     });
   } finally {
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeListener(sig, onSignal);
-    if (typeof io[0] === 'number' && stdinText !== null) fs.closeSync(io[0]);
+    if (openedStdin && typeof io[0] === 'number') fs.closeSync(io[0]);
     fs.rmSync(priv, { recursive: true, force: true });
-    // The docker client can die while its container runs on (killed alone, out of memory).
-    // Unlocking or restoring then would hand the files back to a live pod: leave that to the
-    // watchdog, which stops the container first.
-    try {
-      docker(['rm', '-f', name], { stdio: 'ignore' });
-    } catch {
-      // containerExists answers "yes" when Docker can't be asked
-    }
-    if (containerExists(name)) {
-      warn(`${name} may still be running. The watchdog stops it, then unlocks and checks its files.`);
-      watchdog.stdin.end();
-    } else {
-      sweepRecord(name);
+    if (runStarted) {
+      // The docker client can die while its container runs on (killed alone, out of memory).
+      // Unlocking or restoring then would hand the files back to a live pod: leave that to the
+      // watchdog, which stops the container first.
+      try {
+        docker(['rm', '-f', name], { stdio: 'ignore' });
+      } catch {
+        // containerExists answers "yes" when Docker can't be asked
+      }
+      if (containerExists(name)) {
+        warn(`${name} may still be running. The watchdog stops it, then unlocks and checks its files.`);
+        watchdog?.stdin.end();
+      } else {
+        sweepRecord(name);
+        watchdog?.stdin.end('done');
+      }
+    } else if (watchdog) {
       watchdog.stdin.end('done');
     }
   }
