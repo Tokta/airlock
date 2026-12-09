@@ -1,5 +1,5 @@
 // Project files that don't stay inside the pod: things that later EXECUTE on the host, or that
-// configure the Claude session orchestrating pods from the host. A pod may write the whole project,
+// configure the agent session orchestrating pods from the host. A pod may write the whole project,
 // so without this, one hostile run could plant e.g. a git hook that runs on your next `git push`.
 //
 //   - Existing ones are bind-mounted read-only over the project mount.
@@ -26,6 +26,11 @@ export const LOCKED = [
   { rel: '.git/config', type: 'file' }, // core.fsmonitor, core.hooksPath, filters, aliases, sshCommand
   { rel: '.git/config.worktree', type: 'file' }, // read after .git/config when extensions.worktreeConfig is on
   { rel: '.claude', type: 'dir', create: true }, // settings/hooks/agents loaded by host Claude
+  { rel: '.agents', type: 'dir' }, // skills/rules/hooks loaded by host Antigravity and other agents
+  { rel: '.agent', type: 'dir' }, // legacy/alternate workspace root for host agents
+  { rel: '_agents', type: 'dir' },
+  { rel: '_agent', type: 'dir' },
+  { rel: '.gemini', type: 'dir' }, // workspace customizations loaded by host Gemini / Antigravity
   { rel: '.mcp.json', type: 'file' }, // MCP servers started by host Claude
   { rel: '.envrc', type: 'file' }, // direnv runs it on `cd`
   { rel: '.vscode', type: 'dir' }, // tasks/settings run by the editor
@@ -35,7 +40,10 @@ export const LOCKED = [
 // Created by a pod where none existed → quarantined after the run. `.git/commondir` makes git read
 // its config and hooks from another folder; normal repositories never have one. `.git/config.worktree`
 // overrides .git/config (hooksPath, fsmonitor) once `git sparse-checkout` has turned it on.
-const WATCHED = ['.mcp.json', '.envrc', '.vscode', '.idea', '.git', '.git/commondir', '.git/config.worktree'];
+const WATCHED = [
+  '.agents', '.agent', '_agents', '_agent', '.gemini',
+  '.mcp.json', '.envrc', '.vscode', '.idea', '.git', '.git/commondir', '.git/config.worktree',
+];
 
 // Returns { pinned, readOnly } mounts for `root`. `pinned` are read-write self-mounts that make a
 // directory a mount point, so the pod can't rename it away and put a fresh one (with its own

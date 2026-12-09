@@ -84,7 +84,7 @@ The full walkthrough is in [Run the whole dev loop in a pod](INTEGRATION.md#4-ru
 
 ## What it does and doesn't protect
 
-- **Protected:** everything outside the project folder. Inside it, the files your Mac would run later (`.git/hooks`, `.git/config`, `.claude/`, `.mcp.json`, and your `readOnly` paths) are read-only, or quarantined if a pod creates them. On macOS they're also made immutable while a pod runs, so host edits to them (`git push -u`, `git config`) fail until it exits.
+- **Protected:** everything outside the project folder. Inside it, the files your Mac would run later (`.git/hooks`, `.git/config`, `.claude/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/`, `.mcp.json`, and your `readOnly` paths) are read-only, or quarantined if a pod creates them. On macOS read-only files are also made immutable while a pod runs, so host edits to them (`git push -u`, `git config`) fail until it exits.
 - **Not protected:** the rest of the project is read-write, so review the diff before you run its scripts on your Mac. The network is open by default, so a hostile pod could send the project, and its login token, anywhere; `"network": "none"` stops that but also takes Claude offline. An agent can change code that a later dev-loop pod runs with your keys. A command run by its full path, or a global CLI, still runs on your Mac.
 - **Pods start from `node:24-slim`:** Node, npm, pnpm, yarn, git, curl, jq and gh. Python, compilers and other languages aren't installed yet.
 

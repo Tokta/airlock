@@ -69,10 +69,10 @@ the sub-agent's own errors (e.g. "Not logged in", 401) are in .err.
   internet, reach the app's services if the project config joins a Docker network.
 - Cannot: see anything outside the project (home dir, SSH keys, other repos), push to git
   or use GitHub credentials (none are present), change .git/hooks, the core.hooksPath
-  folder, .git/config, .claude/, .mcp.json, .envrc, .vscode/, .idea/ (read-only). Files like
-  these that it creates are quarantined after the run. \`git config\` on the repo fails
-  (\`--global\` only affects the pod); \`git commit\` works with the user's global identity;
-  use \`git -c key=value …\`.
+  folder, .git/config, .claude/, .agents/, .agent/, _agents/, _agent/, .gemini/,
+  .mcp.json, .envrc, .vscode/, .idea/ (read-only). Files like these that it creates are
+  quarantined after the run. \`git config\` on the repo fails (\`--global\` only affects the
+  pod); \`git commit\` works with the user's global identity; use \`git -c key=value …\`.
 - The login token is in \`run\` and \`claude\` pods only (code there can read it);
   \`airlock exec\` and \`shell\` pods have none, so \`claude\` inside them is not logged in
   (unless the project's secrets include ANTHROPIC_API_KEY, which bills the API).

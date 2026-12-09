@@ -269,7 +269,7 @@ are the thing to look for before running plain `git` commands.
   collide; per-pod worktrees are planned for v2. Don't run git on the host mid-commit either.
 - **`git config …` fails inside the pod** (`.git/config` is read-only). Commits use your global
   git identity; use `git -c key=value …` for anything else.
-- **Editing `.claude/`, `.mcp.json`, `.envrc`, `.vscode/` from inside the pod fails** (read-only),
+- **Editing `.claude/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/`, `.mcp.json`, `.envrc`, `.vscode/`, `.idea/` from inside the pod fails** (read-only),
   and creating them gets them quarantined. Edit those on the host.
 - **Confirm you're in the pod:** `echo "$AIRLOCK"; uname -s` prints `1` and `Linux` inside it.
 - **First interactive `airlock claude --dangerously-skip-permissions`** shows a one-time

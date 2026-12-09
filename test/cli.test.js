@@ -339,6 +339,7 @@ test('guide: agent briefing plus live status, and writes nothing', async () => {
   const res = await cli(['guide'], { cwd: s.project, env: s.env });
   assert.equal(res.code, 0, res.stderr);
   assert.match(res.stdout, /airlock run --model opus --prompt-file/);
+  assert.match(res.stdout, /\.agents\/, \.agent\/, _agents\/, _agent\/, \.gemini\//);
   assert.match(res.stdout, /Never run `airlock trust`/);
   assert.match(res.stdout, /FAIL config: new or changed/);
   assert.match(res.stdout, /FAIL login token: missing/);
@@ -575,4 +576,21 @@ test('migrate: refuses while a claude-pod pod runs', async () => {
   assert.equal(res.code, 1);
   assert.match(res.stderr, /still running/);
   assert.equal(kind(path.join(s.home, '.claude-pod')), 'dir');
+});
+
+test('agent config dirs are mounted read-only when present and quarantined when a pod creates them', async () => {
+  const s = ready();
+  const agents = path.join(s.project, '.agents');
+  const gemini = path.join(s.project, '.gemini');
+  fs.mkdirSync(agents);
+  const res = await cli(['exec', 'true'], {
+    cwd: s.project,
+    env: { ...s.env, FAKE_APPEND: `${gemini}\nplanted\n` },
+  });
+  assert.equal(res.code, 0, res.stderr);
+  const args = s.runs()[0].args;
+  assert.ok(args.includes(`${agents}:${agents}:ro`), '.agents mounted read-only');
+  assert.ok(!args.some((a) => a.includes('.gemini')), 'missing .gemini not mounted');
+  assert.match(res.stderr, /created \.gemini.*Quarantined/);
+  assert.equal(kind(gemini), 'missing', 'planted .gemini quarantined after run');
 });
