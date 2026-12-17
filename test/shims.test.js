@@ -315,13 +315,16 @@ test('shims: the launcher drops relative PATH entries, and survives airlock or i
   const dir = path.join(s.dir, 'alt-shims');
   fs.mkdirSync(dir);
   const env = { ...s.env, PATH: s.env.PATH.replace(s.shims, dir) };
-  fs.writeFileSync(path.join(dir, 'pnpm'), shimScript('pnpm', { dir, shimJs: path.join(s.dir, 'gone.js') }), { mode: 0o700 });
+  // The test's own index, never the host's, and a config above: the launcher must take the slow path.
+  const index = path.join(s.hostDir, 'shims-opted');
+  s.config({});
+  fs.writeFileSync(path.join(dir, 'pnpm'), shimScript('pnpm', { dir, index, shimJs: path.join(s.dir, 'gone.js') }), { mode: 0o700 });
   res = await run(path.join(dir, 'pnpm'), ['-v'], { cwd: s.project, env });
   assert.equal(res.stdout, 'host-pnpm -v\n');
   assert.match(res.stderr, /gone.js is gone, so pnpm runs on the host. Remove .*alt-shims from PATH/);
 
   // The node it was written with is gone: the next real node on PATH runs the shim.
-  fs.writeFileSync(path.join(dir, 'pnpm'), shimScript('pnpm', { dir, node: path.join(s.dir, 'no-node') }), { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'pnpm'), shimScript('pnpm', { dir, index, node: path.join(s.dir, 'no-node') }), { mode: 0o700 });
   const onlyNode = path.join(s.dir, 'only-node');
   fs.mkdirSync(onlyNode);
   fs.symlinkSync(process.execPath, path.join(onlyNode, 'node'));
