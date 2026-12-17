@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { parseArgs } from 'node:util';
-import { docker, dockerfileHash, imageId } from '../docker.js';
+import { assertDaemon, docker, dockerfileHash, imageId } from '../docker.js';
 import { IMAGE, LABEL_DOCKERFILE, PKG_DIR, hostDir, imageIdPath } from '../paths.js';
 import { ensurePrivateDir, writeFileAtomic } from '../safefs.js';
 import { CliError, bold, detail, info, ok } from '../ui.js';
@@ -30,7 +30,7 @@ export async function build(argv) {
     process.stdout.write(`${BUILD_HELP}\n`);
     return 0;
   }
-  if (docker(['info'], { stdio: 'ignore' }).status !== 0) throw new CliError('Docker daemon is not running.');
+  assertDaemon();
 
   const version = values['claude-version'];
   const installAgy = !values['no-agy'];

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { test } from 'node:test';
-import { buildRunArgs } from '../src/docker.js';
+import { buildRunArgs, classifyDaemonError } from '../src/docker.js';
 import { allocatePorts, portIsFree } from '../src/ports.js';
 
 const base = {
@@ -148,4 +148,16 @@ test('portIsFree: a listening server, on loopback or the wildcard address, makes
     await new Promise((resolve) => srv.close(resolve));
     assert.equal(await portIsFree(port), true, `${host} after close`);
   }
+});
+
+test('a refused docker socket is told apart from a stopped daemon', () => {
+  const sandboxed = 'WARNING: Error loading config file: open /Users/me/.docker/config.json: operation not permitted\n'
+    + 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock\n';
+  assert.equal(classifyDaemonError(sandboxed), 'denied');
+  assert.equal(classifyDaemonError('dial unix /var/run/docker.sock: connect: operation not permitted'), 'denied');
+  // A config-file warning alone must not turn a stopped daemon into "denied".
+  const down = 'WARNING: Error loading config file: open /Users/me/.docker/config.json: operation not permitted\n'
+    + 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n';
+  assert.equal(classifyDaemonError(down), 'down');
+  assert.equal(classifyDaemonError(''), 'down');
 });

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { assertSafeRoot, findProjectRoot, isTrusted, loadConfig } from '../config.js';
-import { docker, imageStatus } from '../docker.js';
+import { DAEMON_DENIED, DAEMON_DENIED_HINT, daemonStatus, docker, imageStatus } from '../docker.js';
 import { defaultAgent, readAgyToken, readToken } from '../host.js';
 import { IMAGE, agyProjectStateDir, agyTokenPath, hostDir, projectStateDir, stateRoot, tokenPath } from '../paths.js';
 import { containerExists } from '../launch.js';
@@ -46,8 +46,10 @@ export async function doctor(argv) {
   let dockerUp = false;
   try {
     ok(docker(['--version']).stdout.trim());
-    dockerUp = docker(['info'], { stdio: 'ignore' }).status === 0;
+    const st = daemonStatus();
+    dockerUp = st.up;
     if (dockerUp) ok('Docker daemon running');
+    else if (st.reason === 'denied') fail(`${DAEMON_DENIED} ${DAEMON_DENIED_HINT}`);
     else fail('Docker daemon is not running');
   } catch (e) {
     fail(e.message);

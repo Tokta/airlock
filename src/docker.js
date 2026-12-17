@@ -42,9 +42,35 @@ export function imageStatus() {
   return { exists: true, id, stale: built !== dockerfileHash(), recorded, replaced: !!recorded && recorded !== id };
 }
 
+// Why `docker info` failed, from its stderr. 'denied' means the client was refused the daemon's
+// socket ("permission denied" / "operation not permitted"): almost always a sandboxed shell (an AI
+// agent's command sandbox) rather than a stopped daemon. Docker's own WARNING lines (e.g. on
+// ~/.docker/config.json, which sandboxes also hide) are left out, so they can't decide it.
+export function classifyDaemonError(stderr = '') {
+  const lines = stderr.split('\n').filter((l) => !/^\s*WARNING\b/i.test(l)).join('\n');
+  return /permission denied|operation not permitted/i.test(lines) ? 'denied' : 'down';
+}
+
+export const DAEMON_DENIED = 'Docker is running but this shell may not reach it (permission denied on its socket).';
+export const DAEMON_DENIED_HINT = 'If this shell is sandboxed (e.g. an AI agent\'s command sandbox), re-run the command on its own, '
+  + 'outside the sandbox. Otherwise check that your user may use Docker (e.g. the docker group on Linux).';
+
+// { up: true } or { up: false, reason: 'denied' | 'down' }.
+export function daemonStatus() {
+  const res = docker(['info'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  return res.status === 0 ? { up: true } : { up: false, reason: classifyDaemonError(res.stderr) };
+}
+
+export function assertDaemon() {
+  const st = daemonStatus();
+  if (st.up) return;
+  if (st.reason === 'denied') throw new CliError(DAEMON_DENIED, { hint: DAEMON_DENIED_HINT });
+  throw new CliError('Docker daemon is not running.', { hint: 'Start Docker (e.g. open Docker Desktop) and try again.' });
+}
+
 // Checked in causal order, so a stopped daemon isn't misreported as a missing image.
 export function preflight() {
-  if (docker(['info'], { stdio: 'ignore' }).status !== 0) throw new CliError('Docker daemon is not running.');
+  assertDaemon();
   const img = imageStatus();
   if (!img.exists) throw new CliError(`Image '${IMAGE}' not found.`, { hint: `Build it once with ${bold('airlock build')}.` });
   // The image tag is global: anything that can talk to the Docker daemon could retag it. We only

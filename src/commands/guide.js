@@ -70,7 +70,8 @@ the sub-agent's own errors (e.g. "Not logged in", "Authentication required", 401
 | "No Antigravity login token" / "Authentication required" / "not logged into Antigravity" | no or expired Antigravity login, or \`agy\` was started inside an \`exec\`/\`shell\` pod | Use \`airlock run --agent agy\` for sub-agents. Otherwise tell the user to run \`airlock auth agy\`. |
 | "invalid model selection" / "not recognized as a known model" | bad or unavailable \`agy\` model slug | Check the exact model id (e.g. gemini-4-neon-high, gemini-4-carbon-medium, gemini-4-hydrogen-medium) or omit --model. |
 | "Image 'airlock' not found" / "not the one airlock built" | image missing or replaced | Tell the user to run \`airlock build\`. |
-| "Docker daemon is not running" / "network … not found" | Docker or the app stack is down | Tell the user (e.g. start Docker, \`docker compose up -d\`). |
+| "permission denied on its socket" / "operation not permitted" / "permission denied while trying to connect to the docker API" | your shell is sandboxed and can't reach Docker; Docker itself is fine | Re-run the same command on its own, outside your sandbox. Don't tell the user Docker is down. |
+| "Docker daemon is not running" / "network … not found" | Docker or the app stack is down | If your shell is sandboxed, first re-run the command outside the sandbox. If it still fails, tell the user (e.g. start Docker, \`docker compose up -d\`). |
 | "--prompt-file/--out … outside the allowed folders" / "inside the project" | path rule | Move the file to your scratchpad (temp dir). |
 | "Refusing to mount …" | not run from inside a project | Run from the project folder. |
 | "…is a symlink…" / "…commondir exists…" / "quarantined" | a previous pod may have tampered with protected files | STOP and tell the user; don't delete or restore anything yourself. |
